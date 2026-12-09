@@ -55,14 +55,10 @@ HINTS = {
 
 # The line `features::notifications::activated` logs, as it reaches the log.
 #
-# The leading `] ` is what keeps this to activations Rust saw from the daemon:
-# the page reports the same event through `page_log`, which arrives as
-# `] page: notification activated: ...` and must not be counted twice.
-#
 # This once read `[notify] activated`, a string the app has never logged, so the
 # count was always zero and "no self-activation" could not fail however many
 # activations arrived. `check_marker` below is why that cannot happen twice.
-ACTIVATED = "] notification activated: id="
+ACTIVATED = "] notification activated"
 # The same text as the format string in the source, which has no log prefix.
 ACTIVATED_IN_SOURCE = ACTIVATED.removeprefix("] ")
 
@@ -74,7 +70,7 @@ ACTIVATED_IN_SOURCE = ACTIVATED.removeprefix("] ")
 # answers on mail.google.com and chat.google.com. Run this signed out, when the
 # window sits on accounts.google.com, and the call is rejected, nothing is shown,
 # nothing is logged, and the check used to pass anyway.
-SHOWN = "] notification: shown id="
+SHOWN = "] notification: shown"
 SHOWN_IN_SOURCE = SHOWN.removeprefix("] ")
 
 

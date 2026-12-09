@@ -23,31 +23,24 @@ end of the file branches on `location.origin`, which is the same thing Tauri's A
 
 | where | what runs |
 |---|---|
-| `mail.google.com`, `chat.google.com` | all of it |
+| `mail.google.com/chat` and its subpaths, `chat.google.com` | all of it |
 | no origin at all (`"null"`) | the failed-load page rewrite, and nothing else |
 | anywhere else | link hand-off, and nothing else |
 
-Off Chat the bridge refuses every call, so the shortcuts would be swallowed and then refused, the notification shim
-would promise a permission it cannot honour, and the poller would scrape a page with no unread count in it. None of that
-is a security boundary — the ACL is, and it holds regardless — it is about not rearranging pages the app does not own.
-Third-party sign-in is the case that made it matter: an identity provider's own click handler is where the sign-in
-happens, and the interceptor used to call `stopPropagation()` on it.
+The origin ACL filters incoming calls, and the app command handler also checks the visible page's path. This extra
+check matters because Gmail shares an origin with Chat-in-Gmail and some Tauri IPC transports send only the origin.
+The script's own check keeps Chat integrations such as shortcuts and notification shims off other pages.
 
-### `handOff` navigates the window itself when `invoke` is refused
+### `handOff` handles sign-in popups without the bridge
 
-Link hand-off is the one thing that still runs off Chat, and only for a link that asks for a second window — `_blank`,
-or `window.open`. wry has no handler to give it one, so without this nothing happens at all and the link looks dead;
-worst case, signed out on a Google marketing page where "Sign in" is the only way back. The ACL refuses the hand-off on
-those origins, so `handOff` falls back to navigating this window. Nothing is given up by it: the allow-list exists to
-keep links shared *inside Chat* out of this window, and off the Chat origins there are none.
-
-An ordinary cross-origin link is *not* taken off those pages. The page can follow it perfectly well by itself, and
-taking it costs the page its own click handler for nothing.
+Off Chat, HTTP(S) links that request a second window navigate the current window so sign-in can continue. Ordinary
+links are left to the page. On Chat the native handler owns the decision, and a rejected call leaves Chat in place.
 
 ### `urls::is_accounts_host` accepts country domains
 
-Sign-in hops through `accounts.google.co.in/SetSID` and its equivalents. Treat one of those as an external link and the
-system browser finishes the login instead of the app.
+Sign-in hops through `accounts.google.co.in/SetSID` and its equivalents. The routing allow-list uses a snapshot of
+[Google’s published domains](https://www.google.com/supported_domains) in `src-tauri/src/google_domains.txt`. A regional
+sign-in hop handed to the system browser would finish the login there.
 
 ### `features::user_agent` spoofs Firefox
 
@@ -121,14 +114,12 @@ dispatches a second paste event carrying it as a file. Chat takes the replay alt
 condition: a paste with anything in it is left alone, and the replay itself is untrusted and not empty, which is what
 keeps it from looping. Kept off macOS because WKWebView answers the same read with a "Paste" callout of its own.
 
-### `features::media` grants the camera and mic on Chat, and nowhere else
+### `features::media` limits camera and mic to Chat
 
-Each webview falls back differently when the host gives no answer: WebKitGTK refuses (every `getUserMedia` failed at
-once with `NotAllowedError`), WKWebView grants every page, WebView2 shows its own prompt. `media::answer`, given to
-Tauri's permission handler, makes it the same everywhere: camera and mic granted while the window is on Chat itself
-(`urls::is_chat_page`, narrower than the link allow-list, which also trusts the sign-in hosts) and refused on any other
-page. Every other kind — notifications included — is left to the webview as before. It checks the page the window
-shows, not the frame asking, because not every webview says which frame that is.
+`media::answer` denies camera and mic outside Chat. On macOS and Windows it leaves Chat's requests to the webview
+permission prompt. Linux WebKitGTK defaults to refusing capture, so the handler grants it while Chat is visible.
+The callback provides the visible page's URL and does not report which frame requested capture. Other permission kinds
+keep their webview defaults.
 
 On macOS the bundle's `Info.plist` carries `NSCameraUsageDescription` and `NSMicrophoneUsageDescription`: WebKit refuses
 capture outright in an app that has neither, before macOS is asked.
@@ -215,7 +206,7 @@ the pause are both load-bearing.
 
 Chat's notifications carry no click handler that the page can reach, and there is no per-conversation URL to navigate to
 instead — both properties of Chat rather than gaps in this app. `chat.js` still falls back to any Chat link in the
-payload, and logs what each notification carries at `debug` so the next person can check whether that has changed.
+payload. Notification diagnostics record events without writing the payload to the log.
 
 ### `GOOGLE_CHAT_NOTIFICATION_ACTIONS=0` exists
 

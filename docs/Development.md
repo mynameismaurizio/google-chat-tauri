@@ -46,7 +46,7 @@ pkill -f 'target/debug/google-chat-tauri'
 ## Tests
 
 ```bash
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
 node scripts/chatjs-test.js             # chat.js against a stand-in page: no browser, no signed-in session
 
 python3 scripts/smoke-test.py           # close-to-tray + window geometry, via real X11 events
@@ -79,8 +79,8 @@ happens at all. They are the whole gate; run them before pushing a tag:
 
 ```bash
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
-cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo clippy --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
+cargo test --locked --manifest-path src-tauri/Cargo.toml
 node --check src-tauri/src/inject/chat.js
 node scripts/chatjs-test.js
 ```
@@ -96,7 +96,7 @@ CI runs on Linux, so it never compiles the `cfg(target_os = "windows")` code. To
 
 ```bash
 rustup target add x86_64-pc-windows-msvc
-PATH=/usr/lib/llvm-18/bin:$PATH cargo clippy --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+PATH=/usr/lib/llvm-18/bin:$PATH cargo clippy --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
 ```
 
 The build script embeds the exe's icon with `llvm-rc` and panics with `NotAttempted("llvm-rc")` when it is not on the
@@ -149,6 +149,9 @@ Tauri rejects `invoke` from a remote origin unless the command is named in **bot
 capability with a matching `remote.urls`. Miss either and every call fails. Adding a command means editing three files:
 `commands.rs`, the `invoke_handler!` list in `lib.rs`, and the permission file.
 
+The app command handler also checks the visible Chat page, since Gmail shares the same origin and some transports
+send only that origin to Tauri.
+
 Treat that list as attack surface — it is callable by a page nobody here controls. Commands validate their own input,
 and anything destructive stays out: `menu_action` has an allow-list that excludes quit and sign-out.
 
@@ -184,8 +187,9 @@ redactor to go through:
 
   `chat.js` logs nothing but page-supplied URLs, so its `redactUrl` is the `foreign_url` rule.
 
-Message bodies and sender names never reach Rust: `commands::show_notification` hands the title and body to the OS
-without logging either, and `chat.js` reports a notification's payload only where it looks like an id.
+`commands::show_notification` records a fixed receipt message and passes the title and body to the OS. Notification
+logs record only receipt, delivery, activation, or failure. Preview text, identifiers, tags, and links stay out of the
+logs. Download logs record the redacted source URL and omit the filename.
 
 ## Updates and the network
 

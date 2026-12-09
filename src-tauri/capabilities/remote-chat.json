@@ -3,7 +3,7 @@
   "identifier": "remote-chat",
   "description": "IPC surface exposed to the remote Google Chat web page.",
   "platforms": ["linux", "macOS", "windows"],
-  "windows": ["main"],
+  "webviews": ["main"],
   "remote": {
     "urls": ["https://mail.google.com/*", "https://chat.google.com/*"]
   },

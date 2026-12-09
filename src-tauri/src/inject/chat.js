@@ -34,15 +34,15 @@
 
   /* ---------------------------------------------------------- where we are */
 
-  /* The origins the app is made of.
-   *
-   * Kept in step with `capabilities/remote-chat.json` by a test in `inject`:
-   * this list and the capability's `remote.urls` are two spellings of the same
-   * set, and the day they disagree is the day the bridge goes quiet on a page
-   * that still looks like Chat. */
+  // Keep this scope aligned with capabilities/remote-chat.json.
   const CHAT_ORIGINS = ['https://mail.google.com', 'https://chat.google.com'];
+  const [gmailOrigin, chatOrigin] = CHAT_ORIGINS;
 
-  const onChatOrigin = CHAT_ORIGINS.includes(location.origin);
+  function isChatPage() {
+    return location.origin === chatOrigin ||
+      (location.origin === gmailOrigin &&
+        (location.pathname === '/chat' || location.pathname.startsWith('/chat/')));
+  }
 
   /* A document with no origin of its own. The webview's failed-load page is
    * what arrives this way: `location.href` is still the URL that failed, but
@@ -71,7 +71,11 @@
     return invokeFn(command, args || {}).catch((err) => {
       if (!reportedFailures.has(command)) {
         reportedFailures.add(command);
-        console.error(`[gchat] invoke(${command}) failed:`, err);
+        if (command === 'show_notification') {
+          console.error('[gchat] could not send a desktop notification');
+        } else {
+          console.error(`[gchat] invoke(${command}) failed:`, err);
+        }
       }
       throw err;
     });
@@ -102,9 +106,8 @@
 
     let out = url.origin && url.origin !== 'null' ? url.origin : `${url.protocol}//`;
     // The path is dropped, not kept. Every URL this file logs came from the
-    // page -- a link someone clicked, the address the window is on, a link
-    // found in a notification payload -- so the path is content, not
-    // structure. A real log read `link intercepted:` followed by an employer,
+    // page, so the path is content. This includes links someone clicked and
+    // the address the window is on. A real log read `link intercepted:` followed by an employer,
     // a private repository and a pull request number. Chat's own paths are no
     // safer: `/room/<id>` names a conversation as plainly as the fragment
     // does. `redact::foreign_url` in Rust is this same rule; `redact::url`,
@@ -366,19 +369,23 @@
    * all, the "Sign in" link included, which is the only way back and is why
    * someone ends up wiping the profile to log in again.
    *
-   * So when Rust cannot be asked, do the plain thing the click was going to do
-   * and navigate this window. Nothing is given up by it: the allow-list exists
-   * to keep links *shared inside Chat* out of this window, and off the Chat
-   * origins there are no such links to keep out. */
+   * Outside Chat, keep HTTP(S) popups in the current window so sign-in can
+   * continue. Inside Chat, the native link policy owns the outcome. */
   function handOff(url) {
     if (!url) return;
-    const href = String(url);
+    let target;
+    try {
+      target = new URL(String(url), location.href);
+    } catch (err) {
+      return;
+    }
+    if (target.protocol !== 'http:' && target.protocol !== 'https:') return;
 
-    invoke('open_external_url', { url: href }).catch(() => {
-      // console, not log(): page_log travels over the same rejected bridge.
-      console.warn('[gchat] no link policy on this origin; navigating to', href);
-      location.href = href;
-    });
+    if (!isChatPage()) {
+      location.href = target.href;
+      return;
+    }
+    invoke('open_external_url', { url: target.href }).catch(ignore);
   }
 
   function isCrossOrigin(href) {
@@ -415,7 +422,7 @@
   function installLinkPolicy(needsHandOff) {
     const nativeOpen = window.open;
     window.open = function (url) {
-      log('info', `window.open intercepted: ${redactUrl(url)}`);
+      if (isChatPage()) log('info', `window.open intercepted: ${redactUrl(url)}`);
       handOff(url);
       // Returning null makes some Google flows throw; hand back an inert stub.
       return {
@@ -443,7 +450,7 @@
 
         event.preventDefault();
         event.stopPropagation();
-        log('info', `link intercepted: ${redactUrl(anchor.href)}`);
+        if (isChatPage()) log('info', `link intercepted: ${redactUrl(anchor.href)}`);
         // Rust decides whether this opens in the system browser or navigates
         // the main window -- one source of truth for the allow-list.
         handOff(anchor.href);
@@ -713,52 +720,15 @@
     if (cutoff > 0) liveNotifications.delete(cutoff);
   }
 
-  // What a notification carries, at `debug` -- so it is in a development log and
-  // never in a release one, where the level is `info`.
-  //
-  // Chat's own object carries no click handler, so the payload is the only place
-  // a conversation could be named. Values are reported only when they look like
-  // an id or a URL: a message body is not something to write to a log file.
-  const IDISH = /^[\w:@.\-\/?=&+%#]{1,160}$/;
-
-  const redact = (text) => (IDISH.test(text) ? text : '<text>');
-
-  function summarise(value) {
-    if (typeof value === 'string') return redact(value);
-    if (value === null || typeof value !== 'object') return String(value);
-    if (Array.isArray(value)) return `<array:${value.length}>`;
-    return `<object:${Object.keys(value).join('|')}>`;
-  }
-
-  function describe(notification) {
-    const parts = [`notification created: id=${notification._id} source=${notification._source}`];
-    if (notification.tag) parts.push(`tag=${redact(notification.tag)}`);
-
-    const data = notification.data;
-    if (data && typeof data === 'object') {
-      for (const [key, value] of Object.entries(data)) {
-        parts.push(`data.${key}=${summarise(value)}`);
-      }
-    } else if (typeof data === 'string') {
-      parts.push(`data=${redact(data)}`);
-    }
-
-    log('debug', parts.join(' '));
-  }
-
-  /* Chat calls this with `new`, so it has to be constructible -- a class is,
-   * an arrow function is not. `source` is ours: Chat passes two arguments, the
-   * service worker shim below passes a third. Which path a notification came
-   * through decides whether a click has anything to dispatch to. */
+  // Chat constructs notifications with `new`, so this is a class.
   class GChatNotification {
-    constructor(title, options, source) {
+    constructor(title, options) {
       options = options || {};
 
       // Underscored because these ride on an object Google's own code holds:
       // the standard Notification interface has no `_id`, and nothing of ours
       // should collide with a field Chat decides to set later.
       this._id = ++notifySeq;
-      this._source = source || 'page';
       this._listeners = { click: [], close: [], show: [], error: [] };
 
       this.title = String(title);
@@ -772,7 +742,6 @@
       this.onerror = null;
 
       rememberNotification(this);
-      describe(this);
 
       invoke('show_notification', {
         id: this._id,
@@ -818,8 +787,8 @@
       for (const handler of handlers) {
         try {
           handler.call(this, event);
-        } catch (err) {
-          console.error(`[gchat] notification ${type} handler threw:`, err);
+        } catch {
+          console.error('[gchat] notification handler failed');
         }
       }
 
@@ -843,7 +812,7 @@
     const registration = window.ServiceWorkerRegistration;
     if (registration && registration.prototype.showNotification) {
       registration.prototype.showNotification = function (title, options) {
-        new GChatNotification(title, options, 'sw');
+        new GChatNotification(title, options);
         return Promise.resolve();
       };
       registration.prototype.getNotifications = () => Promise.resolve([]);
@@ -888,22 +857,9 @@
     events
       .listen('notification-activated', (message) => {
         const notification = liveNotifications.get(message.payload);
-        if (!notification) {
-          log('info', `notification activated: id=${message.payload} (no live object)`);
-          return;
-        }
+        if (!notification || notification._dispatch('click')) return;
 
-        const handlers = notification._dispatch('click');
-        const link = handlers
-          ? null
-          : findChatLink(notification.data, 0) || findChatLink(notification.tag, 0);
-
-        log(
-          'info',
-          `notification activated: id=${message.payload} source=${notification._source} ` +
-            `handlers=${handlers}${link ? ` link=${redactUrl(link)}` : ''}`
-        );
-
+        const link = findChatLink(notification.data, 0) || findChatLink(notification.tag, 0);
         if (link) location.assign(link);
       })
       .catch(ignore);
@@ -1032,11 +988,8 @@
     else window.addEventListener('load', callback);
   }
 
-  /* How much of the above the document in front of us gets. Everything here
-   * hangs off `location.origin`, which is the same thing Tauri's ACL decides
-   * on, so "the bridge will answer" and "this is Chat" cannot drift apart. */
-
-  if (onChatOrigin) {
+  // Install Chat integrations only where the capability permits them.
+  if (isChatPage()) {
     // Chat itself. All of it.
     installLinkPolicy(everyForeignLink);
     installShortcuts();

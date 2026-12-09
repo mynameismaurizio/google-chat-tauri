@@ -154,14 +154,11 @@ pub fn is_accounts_host(host: &str) -> bool {
         return host == "accounts.youtube.com";
     };
 
-    // What follows must look like a public suffix: one or two short alphabetic
-    // labels ("com", "co.in", "com.au", "de"). Without a public-suffix list this
-    // is what keeps "accounts.google.evil.com" out.
-    let labels: Vec<&str> = rest.split('.').collect();
-    matches!(labels.len(), 1 | 2)
-        && labels
-            .iter()
-            .all(|l| (1..=3).contains(&l.len()) && l.chars().all(|c| c.is_ascii_alphabetic()))
+    // Snapshot of https://www.google.com/supported_domains. A hostname
+    // that merely looks like a regional Google domain is insufficient.
+    include_str!("google_domains.txt")
+        .lines()
+        .any(|suffix| suffix == rest)
 }
 
 /// The marketing paths on `www.google.com`, which is otherwise off limits here.
@@ -218,9 +215,9 @@ fn is_attachment(url: &url::Url) -> bool {
 /// conversation -- belongs in the user's real browser, where their extensions,
 /// profiles and other tabs are.
 fn is_in_app(url: &url::Url) -> bool {
-    let Some(host) = url.host_str() else {
+    if !is_standard_https(url) {
         return false;
-    };
+    }
 
     // Attachments are a download, not a page, even though they live on the
     // Chat host.
@@ -228,12 +225,7 @@ fn is_in_app(url: &url::Url) -> bool {
         return false;
     }
 
-    match host {
-        "chat.google.com" => true,
-        // Chat-in-Gmail lives under /chat; the rest of that host is Gmail proper.
-        "mail.google.com" => url.path().starts_with("/chat"),
-        _ => is_accounts_host(host),
-    }
+    is_chat_page(url) || url.host_str().is_some_and(is_accounts_host)
 }
 
 /// Should this link be handed to the system browser instead of opened in-app?
@@ -241,23 +233,21 @@ pub fn should_open_externally(url: &url::Url) -> bool {
     !is_in_app(url)
 }
 
-/// Is the window on Chat itself -- the page that may have the camera and mic?
-///
-/// Narrower than `is_in_app`, which also keeps the sign-in hosts in the window:
-/// a sign-in page has no business with a camera. HTTPS only, because WebKit
-/// refuses `getUserMedia` to anything else and a request from plain HTTP here
-/// would mean something has gone badly wrong.
-///
-/// Only `features::media` asks.
+/// Is the window on Chat itself? Native commands, media permissions, and
+/// ordinary in-app links use this check. Standard HTTPS is required.
 pub fn is_chat_page(url: &url::Url) -> bool {
-    if url.scheme() != "https" {
+    if !is_standard_https(url) {
         return false;
     }
     match url.host_str() {
         Some("chat.google.com") => true,
-        Some("mail.google.com") => url.path().starts_with("/chat"),
+        Some("mail.google.com") => url.path() == "/chat" || url.path().starts_with("/chat/"),
         _ => false,
     }
+}
+
+fn is_standard_https(url: &url::Url) -> bool {
+    url.scheme() == "https" && url.port().is_none()
 }
 
 #[cfg(test)]
@@ -287,6 +277,9 @@ mod tests {
             "https://meet.google.com/abc-defg-hij",
             "https://groups.google.com/g/some-group",
             "https://mail.google.com/mail/u/0/",
+            "https://mail.google.com/chatty",
+            "https://mail.google.com:8443/chat/u/0/",
+            "https://chat.google.com:8443/",
             "https://www.google.com/search?q=x",
         ] {
             assert!(external(u), "{u} should open externally");
@@ -300,6 +293,8 @@ mod tests {
         for host in [
             "accounts.google.com",
             "accounts.google.co.in",
+            "accounts.google.it",
+            "accounts.google.cat",
             "accounts.google.co.uk",
             "accounts.google.com.au",
             "accounts.google.de",
@@ -317,6 +312,8 @@ mod tests {
     fn lookalike_auth_hosts_are_not_trusted() {
         for host in [
             "accounts.google.evil.com",
+            "accounts.google.io",
+            "accounts.google.co.ca",
             "accounts.google.com.attacker.net",
             "notaccounts.google.com",
             "accounts.googleXcom",
@@ -424,6 +421,9 @@ mod tests {
         for u in [
             // Gmail proper shares the host with Chat-in-Gmail.
             "https://mail.google.com/mail/u/0/",
+            "https://mail.google.com/chatty",
+            "https://mail.google.com:8443/chat/u/0/",
+            "https://chat.google.com:8443/",
             // The sign-in hosts stay in the window, but are not Chat.
             "https://accounts.google.com/ServiceLogin",
             "https://meet.google.com/abc-defg-hij",

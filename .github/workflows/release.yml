@@ -48,7 +48,9 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # Only what the runner image lacks. build-essential, libssl-dev, patchelf
       # and file all ship on ubuntu-24.04 already; listing them just invites apt
@@ -63,7 +65,7 @@ jobs:
             libayatana-appindicator3-dev
 
       - name: Install pnpm and Node
-        uses: pnpm/setup@v3
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3
         with:
           runtime: node@24
           cache: true
@@ -81,7 +83,7 @@ jobs:
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Restore Rust build cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: './src-tauri -> target'
 
@@ -89,7 +91,7 @@ jobs:
       # tauri.conf.json, so a host can never emit a target we do not ship
       # (notably rpm, which is deliberately not supported).
       - name: Build and bundle
-        uses: tauri-apps/tauri-action@v1
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -118,4 +120,4 @@ jobs:
           # Tauri's own updater is not what this app will use, so there is no
           # manifest to publish and no signing key to sign it with.
           uploadUpdaterJson: false
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} -- --locked

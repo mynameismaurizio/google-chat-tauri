@@ -139,13 +139,7 @@ pub fn run() {
         )
         .manage(AppState::default())
         .manage(Config::default())
-        .invoke_handler(tauri::generate_handler![
-            commands::page_log,
-            commands::set_unread_count,
-            commands::open_external_url,
-            commands::show_notification,
-            commands::menu_action,
-        ])
+        .invoke_handler(commands::handle)
         .on_menu_event(|app, event| features::app_menu::handle(app, event.id.as_ref()))
         .setup(|app| {
             let handle = app.handle();

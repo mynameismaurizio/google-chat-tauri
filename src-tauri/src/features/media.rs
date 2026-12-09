@@ -8,16 +8,11 @@
 //! `getUserMedia({audio, video})` came back `NotAllowedError` at once, with no
 //! prompt. With the request allowed, both tracks open.
 //!
-//! So `answer` is given to Tauri's permission handler, which reaches all three
-//! webviews, and gives the same answer on each: granted without asking,
-//! because that is what the electron app did -- Chromium grants every
-//! permission unless the host says otherwise -- and only on Chat itself. The
-//! webviews do not all say which frame is asking, so the check is on the page
-//! the window is showing, which is what the user sees.
-//!
-//! macOS asks once more on its own, the first time: the system prompt, which
-//! needs the usage strings in `Info.plist`. WebKit refuses a capture request
-//! outright from an app that has none.
+//! Refuse camera and mic requests while the window is outside Chat. On
+//! macOS and Windows, Chat gets the web engine's own permission prompt.
+//! On Linux the web engine denies by default, so Chat still needs an
+//! explicit grant. The permission callback does not include the requesting
+//! frame's origin, so the app also checks the visible page.
 //!
 //! A call needs WebRTC as well, and on Linux that is out of reach:
 //! `RTCPeerConnection` is undefined in the app, and stays undefined with
@@ -28,8 +23,8 @@
 use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{Runtime, Webview};
 
-/// Tauri's permission handler: camera and mic for Chat, refused anywhere
-/// else; everything else left to the webview, as before this handler existed.
+/// Restrict camera and mic requests to Chat. Other permissions keep their
+/// webview defaults.
 ///
 /// Screen capture comes as its own kind and is left alone. Tauri on Linux
 /// sends a combined camera-and-mic request here twice, once for each.
@@ -44,12 +39,17 @@ pub fn answer<R: Runtime>(webview: Webview<R>, kind: PermissionKind) -> Permissi
         .as_ref()
         .map(crate::redact::foreign_url)
         .unwrap_or_else(|| "<no url>".into());
-    if allow {
+    if !allow {
+        log::info!("media: refused {kind:?} on {on}");
+        return PermissionResponse::Deny;
+    }
+
+    if cfg!(target_os = "linux") {
         log::info!("media: allowed {kind:?} on {on}");
         PermissionResponse::Allow
     } else {
-        log::info!("media: refused {kind:?} on {on}");
-        PermissionResponse::Deny
+        log::info!("media: deferring {kind:?} on {on} to the webview");
+        PermissionResponse::Default
     }
 }
 

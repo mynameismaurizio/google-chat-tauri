@@ -52,12 +52,13 @@ function makeDocument(dom = {}) {
  * Load chat.js into a fresh context and hand back what it exported onto it.
  *
  * `origin` is the interesting knob: chat.js decides how much of itself to
- * install from `location.origin` alone, so it is what picks Chat, a page in
- * transit, or the webview's own failed-load document ("null").
+ * install from the origin and pathname. The origin can also mark the
+ * webview's own failed-load document ("null").
  */
 function load({
   dom = {},
   onInvoke = () => Promise.resolve(),
+  events = null,
   href,
   origin,
   navigator = { platform: 'Linux x86_64' }
@@ -77,6 +78,7 @@ function load({
     location: {
       href: href || 'https://mail.google.com/chat/u/0/',
       origin: origin || 'https://mail.google.com',
+      get pathname() { return new URL(this.href).pathname; },
       assign: () => {}
     },
     windowListeners,
@@ -109,7 +111,7 @@ function load({
     getNotifications: () => Promise.resolve([])
   };
   // The event bridge is optional; chat.js must survive its absence.
-  window.__TAURI__ = { event: null };
+  window.__TAURI__ = { event: events };
 
   // In a browser the global object *is* window, so `X` and `window.X` are the
   // same thing. Model that rather than a separate globals bag, or the fakes
@@ -286,7 +288,7 @@ console.log('[2/9] where it runs');
   clickOn(idp, anchor('https://login.example.test/help', '_blank'));
   check(
     'still catches a link that asks for a window nobody will open',
-    idp.calls.some((c) => c.command === 'open_external_url'),
+    idp.window.location.href === 'https://login.example.test/help',
     'a _blank link went nowhere'
   );
   check('window.open is answered too', typeof idp.window.open.__gchat_native === 'function');
@@ -313,6 +315,14 @@ console.log('[2/9] where it runs');
   });
   check('never swallows the way back to the sign-in form', stopped === 0);
 
+  for (const path of ['/mail/u/0/', '/chatty']) {
+    const gmail = load({ href: `https://mail.google.com${path}` });
+    check(`leaves Chat integration off Gmail ${path}`, !gmail.document.listeners.keydown &&
+      gmail.window.Notification === undefined && gmail.calls.length === 0);
+  }
+  const exactChat = load({ href: 'https://mail.google.com/chat' });
+  check('installs the bridge at the exact Gmail Chat path', !!exactChat.document.listeners.keydown);
+
   // The failed-load document: no origin, and nothing to offer it but the page
   // that replaces it. Section 8 covers that page itself.
   const failed = load({ origin: 'null', href: 'https://mail.google.com/chat/u/0' });
@@ -322,8 +332,22 @@ console.log('[2/9] where it runs');
 
 console.log('[3/9] notifications');
 {
-  const { window, calls } = load();
-  const shown = new window.Notification('Ankur', { body: 'hello', tag: 'dm/42', data: { url: 'x' } });
+  let onActivation;
+  const { window, calls } = load({
+    events: {
+      listen(event, callback) {
+        if (event === 'notification-activated') onActivation = callback;
+        return Promise.resolve();
+      }
+    }
+  });
+  const firstNotificationCall = calls.length;
+  const chatLink = 'https://chat.google.com/room/private-room?private-query=1';
+  const shown = new window.Notification('Ankur', {
+    body: 'hello',
+    tag: 'dm/42',
+    data: { privateKey: { url: chatLink } }
+  });
 
   const sent = calls.find((c) => c.command === 'show_notification');
   check('forwards to Rust', !!sent && sent.args.title === 'Ankur' && sent.args.body === 'hello');
@@ -359,7 +383,18 @@ console.log('[3/9] notifications');
   // is not this one. Thenable is what Chat actually depends on.
   check('routes the service worker path too', !!viaWorker && typeof viaWorker.then === 'function');
   const swCall = calls.filter((c) => c.command === 'show_notification').pop();
-  check('marks where it came from', swCall.args.title === 'SW');
+  check('hands service worker notifications to Rust', swCall.args.title === 'SW');
+
+  let navigated;
+  window.location.assign = (url) => { navigated = url; };
+  const linked = new window.Notification('Linked', { data: { url: chatLink } });
+  onActivation({ payload: shown._id });
+  onActivation({ payload: linked._id });
+  onActivation({ payload: 9999 });
+  check('dispatches the matching notification click', ran === 4);
+  check('keeps the click fallback for notifications with a Chat link', navigated === chatLink);
+  check('notification creation and activation send no page log data',
+    calls.slice(firstNotificationCall).every((c) => c.command !== 'page_log'));
 }
 
 console.log('[4/9] links');
@@ -785,36 +820,19 @@ console.log('[6e/9] unread count, read on change');
 async function rest() {
   console.log('[7/9] hand-off fallback');
   {
-    // The capability names mail.google.com and chat.google.com and nothing
-    // else, so on Google's post-sign-out marketing page every invoke is turned
-    // down. A plain link is left to the page there (section 2), but one marked
-    // _blank is still ours to place -- and it has to go somewhere, or it is the
-    // dead end all over again.
     const { window, document, calls } = load({
       origin: 'https://workspace.google.com',
-      href: 'https://workspace.google.com/intl/en-US/gmail/',
-      onInvoke: (command) => {
-        if (command === 'open_external_url') throw new Error('ACL: origin not allowed');
-      }
+      href: 'https://workspace.google.com/intl/en-US/gmail/'
     });
-
-    // The rejection below is the point of the test, so let neither chat.js's
-    // own report of it nor the fallback's warning clutter the run.
-    const quiet = { warn: console.warn, error: console.error };
-    console.warn = () => {};
-    console.error = () => {};
     fire(document, 'click', {
       target: anchor('https://accounts.google.com/ServiceLogin', '_blank'),
       preventDefault: () => {},
       stopPropagation: () => {}
     });
     await settle();
-    console.warn = quiet.warn;
-    console.error = quiet.error;
-
-    check('asks Rust first', calls.some((c) => c.command === 'open_external_url'));
+    check('keeps the sign-in popup off the bridge', calls.length === 0);
     check(
-      'navigates this window when Rust will not answer',
+      'navigates this window for a sign-in popup',
       window.location.href === 'https://accounts.google.com/ServiceLogin',
       window.location.href
     );
@@ -834,6 +852,27 @@ async function rest() {
       window.location.href === 'https://mail.google.com/chat/u/0/',
       window.location.href
     );
+  }
+
+  {
+    const { window, calls } = load({
+      onInvoke(command) {
+        if (command === 'open_external_url') throw new Error('Rejected');
+      }
+    });
+    const error = console.error;
+    try {
+      console.error = () => {};
+      window.open('https://example.test/');
+      await settle();
+    } finally {
+      console.error = error;
+    }
+    check('keeps Chat open when the native link request fails',
+      window.location.href === 'https://mail.google.com/chat/u/0/');
+    window.open('file:///example.txt');
+    check('keeps non-web URLs off the link bridge',
+      calls.filter((c) => c.command === 'open_external_url').length === 1);
   }
 
   console.log('[8/9] webview error page');

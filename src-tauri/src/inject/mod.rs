@@ -29,11 +29,8 @@ mod tests {
             .collect()
     }
 
-    /// `chat.js` decides how much of itself to install from `location.origin`,
-    /// and the ACL decides whether to answer from the same thing. They are one
-    /// set spelled in two files, so let them drift and either the script boots
-    /// the whole bridge onto a page that will refuse every call, or -- far
-    /// harder to notice -- it stays quiet on a page where it would have worked.
+    /// Keep the origin-level ACL aligned with the script's origins. The
+    /// Gmail pathname check is separate because some IPCs carry only an origin.
     #[test]
     fn the_injected_script_and_the_capability_agree_on_where_chat_is() {
         let capability: serde_json::Value =

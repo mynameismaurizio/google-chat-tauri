@@ -60,13 +60,13 @@ pub fn show(app: &AppHandle, id: u32, title: &str, body: Option<&str>) {
 /// This already runs on the notification's own thread, so sleeping here holds
 /// nothing else up.
 fn activated(app: &AppHandle, id: u32) {
-    log::debug!("notification activated: id={id}");
+    log::debug!("notification activated");
 
     crate::features::window::show_and_focus(app);
     std::thread::sleep(std::time::Duration::from_millis(300));
 
-    if let Err(e) = app.emit(ACTIVATED_EVENT, id) {
-        log::error!("notification: failed to emit activation: {e}");
+    if app.emit(ACTIVATED_EVENT, id).is_err() {
+        log::error!("notification: failed to emit activation");
     }
 }
 
@@ -178,8 +178,8 @@ fn show_linux(app: &AppHandle, id: u32, title: &str, body: Option<&str>) {
     // not worth taking the app down for.
     match queue.lock() {
         Ok(tx) => {
-            if let Err(e) = tx.send(job) {
-                log::error!("notification: worker gone, dropped a notification: {e}");
+            if tx.send(job).is_err() {
+                log::error!("notification: worker gone, dropped a notification");
             }
         }
         Err(e) => log::error!("notification: queue lock poisoned: {e}"),
@@ -221,8 +221,8 @@ fn deliver(app: &AppHandle, id: u32, title: &str, body: Option<&str>) {
             // also what a notification nobody ever attempted looks like, which
             // let `scripts/notification-test.py` pass vacuously while the page
             // was on an origin the ACL turns down. Positive evidence or none.
-            Ok(_) => log::debug!("notification: shown id={id} actions=no"),
-            Err(e) => log::error!("notification: failed to show notification: {e}"),
+            Ok(_) => log::debug!("notification: shown without click action"),
+            Err(_) => log::error!("notification: failed to show notification"),
         }
         return;
     }
@@ -231,14 +231,14 @@ fn deliver(app: &AppHandle, id: u32, title: &str, body: Option<&str>) {
 
     let handle = match builder.show() {
         Ok(h) => h,
-        Err(e) => {
+        Err(_) => {
             release_waiter();
-            log::error!("notification: failed to show notification: {e}");
+            log::error!("notification: failed to show notification");
             return;
         }
     };
 
-    log::debug!("notification: shown id={id} actions=yes");
+    log::debug!("notification: shown with click action");
 
     // wait_for_action blocks until the notification is acted on, so it needs a
     // thread of its own even here: on the worker it would hold up every later
@@ -249,7 +249,7 @@ fn deliver(app: &AppHandle, id: u32, title: &str, body: Option<&str>) {
     // threads called "notifications" and only one of them is the worker.
     let app = app.clone();
     let waiter = std::thread::Builder::new()
-        .name(format!("notif-wait-{id}"))
+        .name("notif-wait".into())
         .spawn(move || {
             handle.wait_for_action(|action| {
                 // "__closed" means dismissed, which we ignore.
@@ -261,9 +261,9 @@ fn deliver(app: &AppHandle, id: u32, title: &str, body: Option<&str>) {
             release_waiter();
         });
 
-    if let Err(e) = waiter {
+    if waiter.is_err() {
         release_waiter();
-        log::error!("notification: no thread to wait for a click on id={id}: {e}");
+        log::error!("notification: no thread to wait for a click");
     }
 }
 
@@ -343,8 +343,8 @@ fn show_via_plugin(app: &AppHandle, title: &str, body: Option<&str>) {
         builder = builder.body(body);
     }
 
-    if let Err(e) = builder.show() {
-        log::error!("notification: failed to show notification: {e}");
+    if builder.show().is_err() {
+        log::error!("notification: failed to show notification");
     }
 }
 

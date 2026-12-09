@@ -20,20 +20,22 @@ pub fn handle<R: Runtime>(webview: Webview<R>, event: tauri::webview::DownloadEv
             };
 
             let name = file_name_for(destination, url.as_str());
-            *destination = unique_path(&dir, &name);
+            let Some(path) = unique_path(&dir, &name) else {
+                log::warn!("download cancelled: no unused destination name");
+                return false;
+            };
+            *destination = path;
             log::info!(
-                "downloading {} -> {}",
-                crate::redact::foreign_url_str(url.as_str()),
-                crate::redact::path(destination)
+                "downloading {}",
+                crate::redact::foreign_url_str(url.as_str())
             );
         }
-        tauri::webview::DownloadEvent::Finished { url, path, success } => match (success, path) {
-            (true, Some(p)) => log::info!("downloaded {}", crate::redact::path(&p)),
-            (true, None) => log::info!(
+        tauri::webview::DownloadEvent::Finished { url, success, .. } => match success {
+            true => log::info!(
                 "downloaded {}",
                 crate::redact::foreign_url_str(url.as_str())
             ),
-            (false, _) => log::warn!(
+            false => log::warn!(
                 "download failed: {}",
                 crate::redact::foreign_url_str(url.as_str())
             ),
@@ -107,12 +109,11 @@ fn sanitize(name: &str) -> Option<String> {
     (!cleaned.trim().is_empty()).then_some(cleaned)
 }
 
-/// Never silently overwrite an existing file: "report.pdf" becomes
-/// "report (1).pdf".
-fn unique_path(dir: &Path, name: &str) -> PathBuf {
+/// Find a name that is unused when the webview requests a destination.
+fn unique_path(dir: &Path, name: &str) -> Option<PathBuf> {
     let candidate = dir.join(name);
-    if !candidate.exists() {
-        return candidate;
+    if is_unused(&candidate) {
+        return Some(candidate);
     }
 
     let path = Path::new(name);
@@ -124,11 +125,18 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
             Some(ext) => dir.join(format!("{stem} ({n}).{ext}")),
             None => dir.join(format!("{stem} ({n})")),
         };
-        if !attempt.exists() {
-            return attempt;
+        if is_unused(&attempt) {
+            return Some(attempt);
         }
     }
-    candidate
+    None
+}
+
+fn is_unused(path: &Path) -> bool {
+    // A dangling symlink still occupies its name. Treat unexpected I/O errors
+    // as occupied too, since we cannot determine what writing would replace.
+    path.symlink_metadata()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 #[cfg(test)]
@@ -217,8 +225,21 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), b"x").unwrap();
 
-        assert_eq!(unique_path(&dir, "a.txt"), dir.join("a (1).txt"));
-        assert_eq!(unique_path(&dir, "b.txt"), dir.join("b.txt"));
+        assert_eq!(unique_path(&dir, "a.txt"), Some(dir.join("a (1).txt")));
+        assert_eq!(unique_path(&dir, "b.txt"), Some(dir.join("b.txt")));
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("missing"), dir.join("link.txt")).unwrap();
+            assert_eq!(
+                unique_path(&dir, "link.txt"),
+                Some(dir.join("link (1).txt"))
+            );
+        }
+        for n in 1..1000 {
+            std::fs::write(dir.join(format!("a ({n}).txt")), b"x").unwrap();
+        }
+        assert_eq!(unique_path(&dir, "a.txt"), None);
 
         std::fs::remove_dir_all(&dir).ok();
     }

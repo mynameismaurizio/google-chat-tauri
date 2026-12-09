@@ -13,10 +13,9 @@
 //! injects into the main frame only -- is inherently top-level. On the Chat
 //! origins it hands `target=_blank` and cross-origin link clicks to
 //! `commands::open_external_url`, which applies the strict allow-list ported
-//! from the electron app. Elsewhere there is no allow-list left to apply: this
-//! command is one of the five the capability names, so it is refused off those
-//! origins, and `chat.js` takes only the links that would otherwise open
-//! nothing at all. See the scope table in `docs/Workarounds.md`.
+//! from the electron app. Outside Chat, the script only handles links that
+//! request a new window, without invoking the native bridge. See the scope
+//! table in `docs/Workarounds.md`.
 //!
 //! This also matches what electron actually did: it had no `will-navigate`
 //! handler at all, only `setWindowOpenHandler`.

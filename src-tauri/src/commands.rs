@@ -13,6 +13,31 @@ use tauri::{AppHandle, Manager};
 use crate::features::window::MAIN;
 use crate::state::AppState;
 
+/// The custom-protocol IPC supplies only the caller's origin to the ACL.
+/// Check the visible page here before dispatching any app command, since
+/// Gmail and Chat-in-Gmail share an origin.
+pub fn handle(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
+    let webview = invoke.message.webview();
+    let on_chat = webview
+        .url()
+        .is_ok_and(|url| crate::urls::is_chat_page(&url));
+    if webview.label() != MAIN || !on_chat {
+        invoke
+            .resolver
+            .reject("App commands are only available on Google Chat");
+        return true;
+    }
+
+    let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        page_log,
+        set_unread_count,
+        open_external_url,
+        show_notification,
+        menu_action,
+    ];
+    dispatch(invoke)
+}
+
 /// How much of a page-supplied message reaches the log.
 const MAX_PAGE_LOG: usize = 500;
 
@@ -107,6 +132,7 @@ pub fn show_notification(app: AppHandle, id: u32, title: String, body: Option<St
     let title: String = title.chars().take(200).collect();
     let body = body.map(|b| b.chars().take(500).collect::<String>());
 
+    log::info!("message notification received");
     crate::features::notifications::show(&app, id, &title, body.as_deref());
 }
 
