@@ -180,11 +180,11 @@ fn load_chat(app: &AppHandle) {
     let Some(window) = app.get_webview_window(MAIN) else {
         return;
     };
-    match crate::urls::APP_URL.parse() {
+    match crate::urls::HOME_URL.parse() {
         Ok(url) => {
             let _ = window.navigate(url);
         }
-        Err(e) => log::error!("connectivity: cannot parse APP_URL: {e}"),
+        Err(e) => log::error!("connectivity: cannot parse HOME_URL: {e}"),
     }
 }
 

@@ -2,6 +2,7 @@
 //! `src/main/features/externalLinks.ts`.
 
 pub const APP_URL: &str = "https://mail.google.com/chat/u/0";
+pub const HOME_URL: &str = "https://mail.google.com/chat/u/0/#chat/home";
 
 /// Used by the "Sign Out" menu item.
 pub fn logout_url() -> String {

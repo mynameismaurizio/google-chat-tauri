@@ -9,9 +9,9 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder}
 pub const MAIN: &str = "main";
 
 pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    let url: url::Url = crate::urls::APP_URL
+    let url: url::Url = crate::urls::HOME_URL
         .parse()
-        .expect("APP_URL is a compile-time constant and must parse");
+        .expect("HOME_URL is a compile-time constant and must parse");
 
     WebviewWindowBuilder::new(app, MAIN, WebviewUrl::External(url))
         .title("Google Chat")

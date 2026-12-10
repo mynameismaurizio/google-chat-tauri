@@ -151,7 +151,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         )
         .separator()
         .item(
-            &MenuItemBuilder::with_id("home", "Go to Chat")
+            &MenuItemBuilder::with_id("home", "Chat Home")
                 .accelerator(home_key)
                 .build(app)?,
         )
@@ -312,7 +312,12 @@ pub fn handle(app: &AppHandle, id: &str) {
             let _ = window.eval("history.forward()");
         }
         "home" => {
-            if let Ok(url) = crate::urls::APP_URL.parse() {
+            if window
+                .url()
+                .is_ok_and(|url| crate::urls::is_chat_page(&url))
+            {
+                let _ = window.eval("window.dispatchEvent(new Event('gchat-home'))");
+            } else if let Ok(url) = crate::urls::HOME_URL.parse() {
                 let _ = window.navigate(url);
             }
         }

@@ -20,7 +20,11 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const SCRIPT = path.join(__dirname, '..', 'src-tauri', 'src', 'inject', 'chat.js');
+const SCRIPTS = path.join(__dirname, '..', 'src-tauri', 'src', 'inject');
+const brand = fs.readFileSync(path.join(SCRIPTS, 'logo-chat.base64'), 'utf8').replace(/\s/g, '');
+const SCRIPT = `(() => { const CHAT_BRAND_IMAGE = 'data:image/png;base64,${brand}';
+` +
+  fs.readFileSync(path.join(SCRIPTS, 'chat.js'), 'utf8') + '\n})();';
 
 let failures = 0;
 
@@ -29,21 +33,65 @@ function check(name, ok, detail) {
   if (!ok) failures++;
 }
 
+function element(tagName) {
+  const attributes = new Map();
+  const handlers = new Map();
+  const children = [];
+  return {
+    tagName, children,
+    style: { setProperty() {} },
+    setAttribute: (name, value) => attributes.set(name, String(value)),
+    getAttribute: (name) => attributes.get(name) ?? null,
+    hasAttribute: (name) => attributes.has(name),
+    removeAttribute: (name) => attributes.delete(name),
+    toggleAttribute(name, add) {
+      if (add) attributes.set(name, '');
+      else attributes.delete(name);
+    },
+    append: (...nodes) => children.push(...nodes),
+    get firstElementChild() { return children[0]; },
+    get lastElementChild() { return children[children.length - 1]; },
+    querySelector(selector) {
+      for (const child of children) {
+        if (child.hasAttribute(selector.slice(1, -1))) return child;
+        const match = child.querySelector(selector);
+        if (match) return match;
+      }
+      return null;
+    },
+    addEventListener: (type, handler) => handlers.set(type, handler),
+    click: () => handlers.get('click')?.(),
+    fire: (type, event) => handlers.get(type)?.(event)
+  };
+}
+
 /** A document with the handful of methods chat.js uses, and captured listeners. */
 function makeDocument(dom = {}) {
   const listeners = {};
+  const elements = new Map();
+  const head = dom.head || { children: [{}] };
+  head.appendChild = (element) => { elements.set(element.id, element); };
 
   return {
+    createElement: dom.createElement || element,
+    documentElement: dom.documentElement || {},
+
     listeners,
     addEventListener(type, handler, capture) {
       (listeners[type] = listeners[type] || []).push({ handler, capture });
     },
-    querySelector: dom.querySelector || (() => null),
-    getElementById: dom.getElementById || (() => null),
+    querySelectorAll: dom.querySelectorAll || (() => []),
+    querySelector(selector) {
+      if (['#gb', '[role="banner"]', 'header'].includes(selector)) return dom.header || null;
+      return dom.querySelector ? dom.querySelector(selector) : null;
+    },
+    getElementById(id) {
+      return elements.get(id) || (dom.getElementById ? dom.getElementById(id) : null);
+    },
     // `head` and `readyState` are only touched by the error-page fingerprint;
     // a head with something in it is what every real page has.
     readyState: dom.readyState || 'complete',
-    head: dom.head || { children: [{}] },
+    head,
     body: dom.body || { children: [{}], querySelectorAll: () => [] }
   };
 }
@@ -79,9 +127,18 @@ function load({
       href: href || 'https://mail.google.com/chat/u/0/',
       origin: origin || 'https://mail.google.com',
       get pathname() { return new URL(this.href).pathname; },
+      get hash() { return new URL(this.href).hash; },
+      set hash(value) {
+        const url = new URL(this.href);
+        url.hash = value;
+        this.href = url.href;
+      },
       assign: () => {}
     },
     windowListeners,
+    dispatchEvent(event) {
+      for (const listener of windowListeners[event.type] || []) listener(event);
+    },
     addEventListener(type, handler) {
       (windowListeners[type] = windowListeners[type] || []).push(handler);
     },
@@ -124,6 +181,20 @@ function load({
   // web API, and without it `isCrossOrigin` throws into its own catch and calls
   // every link same-origin. Every webview has it.
   context.URL = URL;
+  context.atob = atob;
+  context.Blob = Blob;
+  context.createImageBitmap = dom.createImageBitmap;
+  context.history = {
+    state: {},
+    pushState(_state, _title, path) { window.location.href = new URL(path, window.location.href).href; }
+  };
+  context.PopStateEvent = class PopStateEvent {
+    constructor(type, options) { Object.assign(this, options, { type }); }
+  };
+  context.getComputedStyle = dom.getComputedStyle || (() => ({ backgroundColor: "transparent" }));
+  context.ResizeObserver = class { observe() {} disconnect() {} };
+  window.localStorage = dom.localStorage;
+  window.innerWidth = 1000;
 
   // The image paste replay reads the platform, then builds a paste event of
   // its own. These are the four web APIs it touches, cut down to what it uses.
@@ -197,7 +268,7 @@ function load({
     skipped += ms;
   };
 
-  vm.runInContext(fs.readFileSync(SCRIPT, 'utf8'), context, { filename: 'chat.js' });
+  vm.runInContext(SCRIPT, context, { filename: 'chat.js' });
   return {
     window,
     document,
@@ -246,7 +317,7 @@ console.log('[1/9] boot');
 
   // Injected twice on purpose; the second run must do nothing.
   const before = calls.length;
-  vm.runInContext(fs.readFileSync(SCRIPT, 'utf8'), window, { filename: 'chat.js' });
+  vm.runInContext(SCRIPT, window, { filename: 'chat.js' });
   check('is idempotent per document', calls.length === before, `${calls.length - before} extra call(s)`);
 }
 
@@ -328,6 +399,348 @@ console.log('[2/9] where it runs');
   const failed = load({ origin: 'null', href: 'https://mail.google.com/chat/u/0' });
   check('leaves the failed-load document unhandled', !failed.document.listeners.click);
   check('and untouched by the notification shim', failed.window.Notification === undefined);
+}
+
+console.log('[2b/9] compact layout');
+{
+  const status = element('button');
+  status.textContent = 'Active';
+  status.setAttribute('aria-label', 'Your status: Active');
+  status.setAttribute('aria-haspopup', 'menu');
+  status.closest = () => null;
+  const brand = element('a');
+  brand.isConnected = true;
+  brand.offsetWidth = 100;
+  brand.getBoundingClientRect = () => ({ top: 10, right: 112, width: 100, height: 34 });
+  const header = element('header');
+  header.querySelectorAll = (selector) => selector.includes('Chat logo') ? [brand] : [status];
+  header.prepend = (node) => header.children.unshift(node);
+  const originalNewChat = element('button');
+  originalNewChat.isConnected = true;
+  let opens = 0;
+  originalNewChat.addEventListener('click', () => opens++);
+  const body = element('body');
+  body.querySelectorAll = () => [];
+  let canvas;
+  const { document, observers, drainFrames } = load({
+    dom: {
+      header,
+      createElement: (tag) => tag === 'canvas' ? Object.assign(element(tag), { getContext: () => null }) : element(tag),
+      body,
+      createElement(tagName) {
+        const node = element(tagName);
+        if (tagName === 'canvas') {
+          canvas = node;
+          node.getContext = () => ({ drawImage() {} });
+        }
+        return node;
+      },
+      createImageBitmap: async () => ({ width: 190, height: 80, close() {} }),
+      querySelector: (selector) => selector.includes('New chat') ? originalNewChat : body.querySelector(selector)
+    }
+  });
+  const style = document.getElementById('gchat-layout');
+  check('installs a document-local stylesheet on Chat', style && style.tagName === 'style');
+  check('keeps the presence button and its accessible label',
+    status.getAttribute('data-gchat-presence') === 'active' && status.getAttribute('aria-label') === 'Your status: Active');
+  const dot = status.querySelector('[data-gchat-dot]');
+  check('renders one real presence dot that screen readers skip',
+    dot?.getAttribute('aria-hidden') === 'true');
+  const brandedControl = header.querySelector('[data-gchat-brand]');
+  check('prepares the bundled logo canvas with a readable fallback',
+    canvas?.hasAttribute('data-gchat-brand-image') && brandedControl?.textContent === 'Rocco’s Chat');
+  status.setAttribute('aria-label', 'Your status: Do not disturb');
+  const headerObserver = observers.find((observer) => observer.targets.some(({ target }) => target === header));
+  headerObserver.fire();
+  headerObserver.fire();
+  drainFrames();
+  const compose = header.querySelector('[data-gchat-new-chat]');
+  compose.click();
+  check('the header has one icon-only New chat control that opens the native menu',
+    opens === 1 && compose.textContent === '+' && compose.getAttribute('aria-label') === 'New chat' &&
+    header.children[0].children[1] === compose && originalNewChat.hasAttribute('data-gchat-original-new-chat'));
+  check('updates the presence color when the web app changes status',
+    status.getAttribute('data-gchat-presence') === 'busy' &&
+    status.querySelector('[data-gchat-dot]') === dot);
+
+  const pending = load({ dom: { readyState: 'loading' } });
+  check('waits for the document to finish parsing', !pending.document.getElementById('gchat-layout'));
+  pending.document.readyState = 'interactive';
+  fire(pending.document, 'DOMContentLoaded', {});
+  check('installs layout when the document is ready', !!pending.document.getElementById('gchat-layout'));
+
+  const gmail = load({ href: 'https://mail.google.com/mail/u/0/', dom: { header } });
+  const signIn = load({ origin: 'https://accounts.google.com', href: 'https://accounts.google.com/ServiceLogin' });
+  check('keeps the stylesheet off Gmail and sign-in',
+    !gmail.document.getElementById('gchat-layout') && !signIn.document.getElementById('gchat-layout'));
+}
+
+console.log('[2c/9] conversation navigation');
+{
+  const header = element('header');
+  header.querySelectorAll = () => [];
+  header.prepend = (group) => {
+    header.children.unshift(group);
+    const append = group.append;
+    group.append = (child) => {
+      child.parentElement = group;
+      append(child);
+    };
+  };
+  const sidebar = element('div');
+  sidebar.prepend = (node) => sidebar.children.unshift(node);
+  sidebar.insertBefore = (node, next) => {
+    sidebar.children.splice(sidebar.children.indexOf(node), 1);
+    sidebar.children.splice(sidebar.children.indexOf(next), 0, node);
+  };
+  sidebar.contains = (node) => sidebar.children.includes(node);
+  sidebar.getBoundingClientRect = () => ({ bottom: 800 });
+  const oldQuery = sidebar.querySelector.bind(sidebar);
+  const stored = new Map([['gchat.sidebarWidth', '260']]);
+  const body = element('body');
+  body.querySelectorAll = () => sidebar.children.filter((node) => node.tagName === 'section');
+  const documentElement = element('html');
+  const widths = new Map();
+  documentElement.style.setProperty = (key, value) => widths.set(key, value);
+  const shell = element('c-wiz');
+  shell.offsetWidth = 250;
+  shell.parentElement = { offsetWidth: 1000 };
+  shell.getBoundingClientRect = () => ({ width: 250, height: 600, right: 250, top: 65 });
+  sidebar.closest = () => shell;
+  let homeClicks = 0;
+  let searchFocus = 0;
+  const shortcuts = element('section');
+  let mentionClicks = 0;
+  const nativeShortcuts = {
+    home: { click: () => homeClicks++ },
+    mentions: { click: () => mentionClicks++ },
+    starred: { click() {} },
+    drafts: { click() {} }
+  };
+  shortcuts.querySelector = (selector) => Object.entries(nativeShortcuts)
+    .find(([name]) => selector.includes('/app/' + name))?.[1] || null;
+  shortcuts.querySelectorAll = () => [];
+  sidebar.querySelector = (selector) => selector === '[data-section-type="10"]' ? shortcuts : oldQuery(selector);
+  const names = { '1': { textContent: 'Direct messages' }, '2': { textContent: 'Spaces' } };
+  const unreadSpaces = element('span');
+  unreadSpaces.textContent = '4';
+  const unreadChats = element('span');
+  unreadChats.textContent = '0';
+  const showAll = element('button');
+  showAll.textContent = 'Show all';
+  showAll.closest = () => null;
+  const spacesPanel = element('div');
+  spacesPanel.contains = (node) => node === showAll;
+  spacesPanel.getBoundingClientRect = () => ({ top: 93, height: 418 });
+  const chatSections = ['1', '2'].map((type) => {
+    const section = element('section');
+    const toggle = element('button');
+    toggle.setAttribute('aria-labelledby', `name-${type} unread-${type}`);
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.addEventListener('click', () => toggle.setAttribute('aria-expanded', 'true'));
+    section.setAttribute('data-section-type', type);
+    section.querySelector = (selector) => selector.includes('aria-labelledby') ? toggle : null;
+    section.querySelectorAll = () => type === '2' ? [showAll] : [];
+    if (type === '2') Object.defineProperty(section, 'firstElementChild', { value: spacesPanel });
+    section.parentElement = sidebar;
+    sidebar.append(section);
+    return { section, toggle };
+  });
+  const extrasSection = element('section');
+  extrasSection.setAttribute('data-section-type', '11');
+  const appClicks = [];
+  const appLinks = ['Google Drive', 'Ask Gemini'].map((name) => {
+    const link = element('a');
+    link.setAttribute('aria-label', name);
+    link.addEventListener('click', () => appClicks.push(name));
+    return link;
+  });
+  extrasSection.querySelectorAll = () => appLinks;
+  sidebar.append(extrasSection);
+  const timestamp = String(Date.now());
+  const homeList = element('div');
+  const homeItem = element('span');
+  const homeSnippet = element('span');
+  homeItem.setAttribute('data-group-id', 'conversation-1');
+  homeItem.setAttribute('data-display-timestamp', timestamp);
+  homeSnippet.textContent = 'Fixture preview text';
+  homeSnippet.closest = () => homeItem;
+  homeItem.closest = () => homeList;
+  const renderedSnippets = [homeSnippet];
+  const sidebarItem = element('span');
+  const sidebarLink = element('div');
+  sidebarItem.setAttribute('data-group-id', 'conversation-1');
+  sidebarItem.setAttribute('data-display-timestamp', timestamp);
+  sidebarItem.querySelector = () => sidebarLink;
+  const unrelatedItem = element('span');
+  const unrelatedLink = element('div');
+  unrelatedItem.setAttribute('data-group-id', 'conversation-2');
+  unrelatedItem.setAttribute('data-display-timestamp', timestamp);
+  unrelatedItem.querySelector = () => unrelatedLink;
+  sidebar.querySelectorAll = () => [sidebarItem, unrelatedItem];
+  const { document, calls } = load({
+    origin: 'https://chat.google.com',
+    href: 'https://chat.google.com/u/0/app/home',
+    navigator: { platform: 'MacIntel' },
+    dom: {
+      header,
+      createElement: (tag) => tag === 'canvas' ? Object.assign(element(tag), { getContext: () => null }) : element(tag),
+      body,
+      documentElement,
+      localStorage: { getItem: (key) => stored.get(key), setItem: (key, value) => stored.set(key, value) },
+      getComputedStyle: () => ({ display: 'flex', flexDirection: 'row', backgroundColor: 'transparent' }),
+      getElementById: (id) => ({ 'unread-2': unreadSpaces, 'unread-1': unreadChats }[id] || names[id?.slice(5)] || null),
+      querySelectorAll: (selector) => selector.includes('JzStRd') ? renderedSnippets : [],
+      querySelector(selector) {
+        if (selector === '[data-section-type="10"]') return shortcuts;
+        if (selector === 'input[name="q"]') return { offsetWidth: 100, focus: () => searchFocus++ };
+        return null;
+      }
+    }
+  });
+  const toolbar = sidebar.querySelector('[data-gchat-navigation]');
+  toolbar.getBoundingClientRect = () => ({ bottom: 141 });
+  const resize = body.querySelector('[data-gchat-sidebar-resizer]');
+  check('restores the saved sidebar width',
+    widths.get('--gchat-sidebar-width') === '260px' && resize.getAttribute('aria-valuenow') === '260');
+  resize.setPointerCapture = () => {};
+  resize.fire('pointerdown', { button: 0, pointerId: 1, clientX: 250, preventDefault() {} });
+  resize.fire('pointermove', { pointerId: 1, clientX: 290 });
+  resize.fire('lostpointercapture', { pointerId: 1 });
+  check('drags the sidebar and saves its new width',
+    widths.get('--gchat-sidebar-width') === '300px' && stored.get('gchat.sidebarWidth') === '300');
+  resize.fire('keydown', { key: 'End', preventDefault() {}, stopPropagation() {} });
+  check('supports keyboard resizing within its bounds', resize.getAttribute('aria-valuenow') === '420');
+  resize.fire('dblclick');
+  check('resets the sidebar width on double click', stored.get('gchat.sidebarWidth') === '224');
+  const themePicker = sidebar.querySelector('[data-gchat-theme-picker]');
+  themePicker.value = 'Cherry';
+  themePicker.fire('change');
+  check('applies and remembers the chosen sidebar palette', sidebar.getAttribute('data-gchat-theme') === 'cherry' &&
+    stored.get('gchat.sidebarTheme') === 'Cherry');
+  themePicker.value = 'Default';
+  themePicker.fire('change');
+  check('restores Google’s sidebar colors', !sidebar.hasAttribute('data-gchat-theme'));
+  const [find, shortcutRow] = toolbar.children;
+  const [home, mentions, starred, drafts] = shortcutRow.children;
+  mentions.click();
+  check('consolidates the available shortcuts without recreating their actions',
+    mentionClicks === 1 && !starred.hidden && !drafts.hidden &&
+    shortcuts.hasAttribute('data-gchat-native-shortcuts'));
+  const spacesHeading = chatSections[1].toggle.querySelector('[data-gchat-section-content]');
+  check('aligns the native Spaces count without copying it or changing its accessible label',
+    unreadSpaces.textContent === '4' && unreadSpaces.hasAttribute('data-gchat-section-count') &&
+    spacesHeading.children.length === 1 && spacesHeading.getAttribute('aria-hidden') === 'true' &&
+    chatSections[1].toggle.getAttribute('aria-labelledby') === 'name-2 unread-2');
+  check('hides the empty visual badge', unreadChats.getAttribute('data-gchat-section-count') === 'empty');
+  check('puts Spaces before Chats in both keyboard and visual order',
+    sidebar.children.indexOf(chatSections[1].section) < sidebar.children.indexOf(chatSections[0].section));
+  check('shows both native sections expanded with one heading each',
+    chatSections[0].section.hasAttribute('data-gchat-chats') &&
+    chatSections[1].section.hasAttribute('data-gchat-spaces') &&
+    chatSections.every(({ toggle }) => toggle.getAttribute('aria-expanded') === 'true') &&
+    names['1'].textContent === 'Chats');
+  const row = element('div');
+  row.setAttribute('aria-label', 'A long conversation name');
+  fire(document, 'pointerover', { target: { closest: () => row } });
+  check('shows the full accessible conversation name on hover', row.title === 'A long conversation name');
+  home.click();
+  find.click();
+  check('Home stays on the current view and Find reuses Google’s search', homeClicks === 0 && searchFocus === 1);
+  fire(document, 'keydown', { key: 'k', metaKey: true, preventDefault() {}, stopPropagation() {} });
+  check('Cmd+K focuses Google’s full search', searchFocus === 2);
+  const actions = toolbar.querySelector('[data-gchat-header-actions]');
+  const tools = actions.querySelector('[data-gchat-tools]');
+  check('keeps the integration buttons immediately after New chat with no duplicate sidebar row',
+    actions.children.indexOf(tools) === actions.children.indexOf(actions.querySelector('[data-gchat-new-chat]')) + 1 &&
+    !toolbar.children.includes(tools));
+  const mode = sidebar.querySelector('[data-gchat-mode]');
+  check('shows Drive and Gemini together with accessible icon labels', !tools.hidden &&
+    tools.children.map((button) => button.getAttribute('aria-label')).join(',') === 'Google Drive,Gemini' &&
+    extrasSection.hasAttribute('data-gchat-tool-section'));
+  tools.children.forEach((button) => button.click());
+  check('both app shortcuts activate their native controls', appClicks.join(',') === 'Google Drive,Ask Gemini');
+  const preview = sidebarLink.querySelector('[data-gchat-preview]');
+  const unrelatedPreview = unrelatedLink.querySelector('[data-gchat-preview]');
+  check('matches rendered previews by conversation ID and shows timestamps',
+    preview?.children[0].textContent === 'Fixture preview text' &&
+    unrelatedPreview?.children[0].textContent === '' &&
+    Boolean(unrelatedPreview?.children[1].textContent));
+  check('uses the shorter timestamp-only style when there is no snippet',
+    sidebarItem.hasAttribute('data-gchat-row-preview') &&
+    unrelatedItem.hasAttribute('data-gchat-row-time') && !unrelatedItem.hasAttribute('data-gchat-row-preview'));
+  const secondList = element('div');
+  secondList.closest = () => null;
+  const secondSnippet = element('span');
+  secondSnippet.textContent = 'Preview from a different list';
+  secondSnippet.closest = () => unrelatedItem;
+  unrelatedItem.closest = () => secondList;
+  renderedSnippets.push(secondSnippet);
+  mode.click();
+  mode.click();
+  check('shows a second list’s preview after leaving compact mode',
+    unrelatedPreview.children[0].textContent === secondSnippet.textContent &&
+    unrelatedItem.hasAttribute('data-gchat-row-preview'));
+  showAll.textContent = 'Show fewer';
+  sidebarItem.setAttribute('data-display-timestamp', String(Number(timestamp) + 1));
+  mode.click();
+  check('offers compact rows without hiding either list',
+    sidebar.hasAttribute('data-gchat-compact') && mode.getAttribute('aria-pressed') === 'true');
+  check('gives the expanded native Spaces list its own scroll region',
+    chatSections[1].section.hasAttribute('data-gchat-list-full') &&
+    !chatSections[0].section.hasAttribute('data-gchat-list-full'));
+  check('positions the full Spaces list below the sticky navigation',
+    spacesPanel.getAttribute('data-gchat-list-panel') === '48');
+  check('removes stale previews and keeps their contents out of IPC',
+    preview?.children[0].textContent === '' && !JSON.stringify(calls).includes('Fixture preview text'));
+  showAll.textContent = 'Show all';
+  mode.click();
+  check('collapsing Show all clears its full-list offset and scroll region',
+    !spacesPanel.hasAttribute('data-gchat-list-panel') &&
+    !chatSections[1].section.hasAttribute('data-gchat-list-full'));
+  for (const name of ['System', 'Light', 'Dark', 'Midnight']) {
+    themePicker.value = name;
+    themePicker.fire('change');
+    check(name + ' appearance applies to both navigation and supported shell surfaces',
+      sidebar.getAttribute('data-gchat-theme') === name.toLowerCase() &&
+      documentElement.getAttribute('data-gchat-shell') === name.toLowerCase());
+  }
+  const oldAppearance = sidebar.querySelector('[data-gchat-appearance-button]');
+  for (const [control, parent] of [[toolbar, sidebar], [mode, sidebar], [themePicker, sidebar],
+    [oldAppearance, sidebar], [sidebar.querySelector('[data-gchat-account-button]'), sidebar], [tools, actions]]) {
+    control.remove = () => {
+      const index = parent.children.indexOf(control);
+      if (index >= 0) parent.children.splice(index, 1);
+    };
+  }
+  toolbar.remove();
+  mode.click();
+  check('rebuilding navigation replaces the old tool group and appearance controls',
+    !actions.children.includes(tools) && !sidebar.children.includes(oldAppearance) &&
+    actions.children.filter((child) => child.hasAttribute('data-gchat-tools')).length === 1 &&
+    sidebar.children.filter((child) => child.hasAttribute('data-gchat-theme-picker')).length === 1);
+
+
+
+}
+
+{
+  const { window, calls } = load({
+    origin: 'https://chat.google.com',
+    href: 'https://chat.google.com/u/3/app/room/fixture',
+  });
+  let routeUpdates = 0;
+  window.addEventListener('popstate', () => routeUpdates++);
+  fireWindow(window, 'gchat-home');
+  fireWindow(window, 'gchat-home');
+  check('goes Home in the same standalone document and keeps the selected account',
+    window.location.href === 'https://chat.google.com/u/3/app/home' && routeUpdates === 1 &&
+    !calls.some((call) => call.command === 'menu_action'));
+
+  const gmailChat = load({ href: 'https://mail.google.com/chat/u/3/#chat/room/fixture' });
+  fireWindow(gmailChat.window, 'gchat-home');
+  check('uses the existing document fragment on Chat in Gmail',
+    gmailChat.window.location.href === 'https://mail.google.com/chat/u/3/#chat/home');
 }
 
 console.log('[3/9] notifications');

@@ -132,6 +132,881 @@
     }, 50);
   }
 
+  /* --------------------------------------------------------- compact layout */
+
+  const PRESENCE_CONTROLS = 'button, [role="button"], [aria-haspopup="menu"]';
+  const PRESENCE_STATES = [
+    ['active', /^(?:active|available|attiv[oa]|disponibile)$/i],
+    ['busy', /^(?:do not disturb|busy|non disturbare|occupat[oa])$/i],
+    ['away', /^(?:away|set as away|idle|assente|imposta come assente|inattiv[oa])$/i],
+    ['offline', /^(?:offline|invisible|non in linea|invisibile)$/i]
+  ];
+
+  function presenceState(control) {
+    for (const label of [
+      control.getAttribute('aria-label'),
+      control.getAttribute('title'),
+      control.textContent
+    ]) {
+      if (!label) continue;
+      const name = label.trim()
+        .replace(/^(?:(?:your |chat |availability )?status|stato(?: di disponibilità)?)\s*[:.]\s*/i, '')
+        .split(/[.,;\n]/, 1)[0].trim();
+      const state = PRESENCE_STATES.find(([, match]) => match.test(name));
+      if (state) return state[0];
+    }
+    return null;
+  }
+
+  const CHAT_BRAND_LINK = [
+    'a[aria-label="Chat logo" i]', 'a[aria-label="Chat" i]', 'a[aria-label="Google Chat" i]',
+    'a[title="Chat" i]', 'a[href="/home"]', 'a[href="https://chat.google.com/home"]',
+    'a:has(img[alt="Chat" i], img[src*="/productlogos/chat_"])',
+    ':is(a[href="/chat"], a[href^="/chat/"], a[href^="https://mail.google.com/chat/"]):has(img)'
+  ].join(', ');
+
+  function paintChatLogo(canvas) {
+    const bytes = Uint8Array.from(atob(CHAT_BRAND_IMAGE.split(',')[1]), (value) => value.charCodeAt(0));
+    const drawing = canvas.getContext('2d');
+    if (!drawing) return Promise.resolve(false);
+
+    function paint(image) {
+      canvas.width = image.width;
+      canvas.height = image.height;
+      drawing.drawImage(image, 0, 0);
+      return true;
+    }
+
+    function browserImage() {
+      return new Promise((resolve) => {
+        const image = new Image();
+        image.onload = () => resolve(paint(image));
+        image.onerror = () => resolve(false);
+        image.src = CHAT_BRAND_IMAGE;
+      });
+    }
+
+    if (typeof createImageBitmap !== 'function') return browserImage();
+    return createImageBitmap(new Blob([bytes], { type: 'image/png' })).then((bitmap) => {
+      try {
+        return paint(bitmap);
+      } finally {
+        bitmap.close();
+      }
+    }).catch(browserImage);
+  }
+
+  const NEW_CHAT_CONTROL = [
+    ':is(button, [role="button"]):not([data-gchat-new-chat]):is(',
+    '[aria-label="New chat" i], [title="New chat" i], [data-tooltip="New chat" i],',
+    '[aria-label="Nuova chat" i], [title="Nuova chat" i], [data-tooltip="Nuova chat" i])'
+  ].join('');
+
+  let originalNewChat = null;
+
+  function findNewChatControl() {
+    if (originalNewChat?.isConnected) return originalNewChat;
+    originalNewChat = document.querySelector(NEW_CHAT_CONTROL) ||
+      Array.from(document.querySelectorAll('button:not([data-gchat-new-chat]), [role="button"]:not([data-gchat-new-chat])'))
+        .find((button) => /^(?:New chat|Nuova chat)$/i.test(button.textContent.trim()));
+    return originalNewChat;
+  }
+
+  let headerActions = null;
+
+  function mountBrandActions(group, toolbar) {
+    if (group.parentElement !== toolbar) toolbar.append(group);
+  }
+
+  function updateHeaderActions(header) {
+    header.setAttribute('data-gchat-account-bar', '');
+    const nativeButton = findNewChatControl();
+
+    if (headerActions?.header !== header) {
+      headerActions?.group.remove();
+      const group = document.createElement('div');
+      group.setAttribute('data-gchat-header-actions', '');
+      const brand = document.createElement('button');
+      brand.type = 'button';
+      brand.setAttribute('data-gchat-brand', '');
+      brand.setAttribute('aria-label', 'Rocco’s Chat');
+      brand.textContent = 'Rocco’s Chat';
+      brand.addEventListener('click', goChatHome);
+      const canvas = document.createElement('canvas');
+      canvas.setAttribute('data-gchat-brand-image', '');
+      canvas.setAttribute('aria-hidden', 'true');
+      const compose = document.createElement('button');
+      compose.type = 'button';
+      compose.setAttribute('data-gchat-new-chat', '');
+      compose.setAttribute('aria-label', 'New chat');
+      compose.title = 'New chat';
+      compose.textContent = '+';
+      compose.addEventListener('click', () => findNewChatControl()?.click());
+      group.append(brand, compose);
+      header.prepend(group);
+      headerActions = { header, group, compose };
+      paintChatLogo(canvas).then((ok) => {
+        if (!ok) return;
+        brand.textContent = '';
+        brand.append(canvas);
+      }).catch(ignore);
+    }
+
+    const brands = [...header.querySelectorAll(CHAT_BRAND_LINK)];
+    const { group } = headerActions;
+    // Google's logo slot can be hidden even while the header is visible.
+    // The sidebar owns our controls and survives changes to that slot.
+    if (conversationToolbar) mountBrandActions(group, conversationToolbar.toolbar);
+    else if (group.isConnected === false) header.prepend(group);
+    if (conversationToolbar && conversationToolbar.tools.parentElement !== group) {
+      group.append(conversationToolbar.tools);
+    }
+    for (const brand of brands) {
+      if (!brand.hasAttribute('data-gchat-original-logo')) brand.setAttribute('data-gchat-original-logo', '');
+    }
+    headerActions.compose.hidden = !nativeButton;
+    if (nativeButton && !nativeButton.hasAttribute('data-gchat-original-new-chat')) {
+      nativeButton.setAttribute('data-gchat-original-new-chat', '');
+      nativeButton.setAttribute('aria-hidden', 'true');
+      nativeButton.tabIndex = -1;
+    }
+  }
+
+  function trackChatHeader() {
+    // Limit presence matching to controls in Google's top bar. Keep the
+    // original button, accessible name and popup handling.
+    let marked = null;
+    let queued = false;
+    const observer = new MutationObserver(() => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => {
+        queued = false;
+        refresh();
+      });
+    });
+
+    function clearPresence() {
+      if (!marked) return;
+      marked.removeAttribute('data-gchat-presence');
+      marked.querySelector('[data-gchat-dot]')?.remove();
+    }
+
+    function refresh() {
+      const header = document.querySelector('#gb') ||
+        document.querySelector('[role="banner"]') || document.querySelector('header');
+      if (!isChatPage()) {
+        clearPresence();
+        observer.disconnect();
+        return;
+      }
+
+      if (!header) return;
+      updateHeaderActions(header);
+      const controls = Array.from(header.querySelectorAll(PRESENCE_CONTROLS));
+      // Avoid matching options inside the popup or unrelated header buttons.
+      const candidate = controls.find((button) =>
+        button.hasAttribute('aria-haspopup') && !button.closest('[role="menu"], [role="listbox"]') &&
+        presenceState(button)
+      ) || controls.find((button) => {
+        const label = button.getAttribute('aria-label') || '';
+        return /^(?:(?:your |chat |availability )?status|stato(?: di disponibilità)?)\s*[:.]/i.test(label) &&
+          presenceState(button);
+      });
+
+      if (marked && marked !== candidate) clearPresence();
+      if (candidate) {
+        candidate.setAttribute('data-gchat-presence', presenceState(candidate));
+        if (!candidate.querySelector('[data-gchat-dot]')) {
+          const dot = document.createElement('span');
+          dot.setAttribute('data-gchat-dot', '');
+          dot.setAttribute('aria-hidden', 'true');
+          candidate.append(dot);
+        }
+      }
+      marked = candidate || null;
+
+      observer.disconnect();
+      observer.observe(header, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['aria-label', 'title', 'aria-haspopup']
+      });
+      // Watch direct replacement of the header without observing the chat feed.
+      if (header.parentElement) observer.observe(header.parentElement, { childList: true });
+    }
+
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    window.addEventListener('resize', refresh, { passive: true });
+    refresh();
+  }
+
+  const CHAT_LAYOUT = `
+    /* Toolbar buttons only. Attachment actions inside a message stay available. */
+    :is(#gb, header, [role="banner"])
+      :is(button, a, [role="button"], [role="link"]):is(
+        [aria-label="Support" i], [title="Support" i], [data-tooltip="Support" i],
+        [aria-label="Help" i], [data-tooltip="Help" i], [aria-label="Assistenza" i],
+        [aria-label="Google apps" i], [title="Google apps" i], [data-tooltip="Google apps" i],
+        [aria-label="App Google" i], [title="App Google" i], [data-tooltip="App Google" i],
+        [aria-label="Studio" i], [title="Studio" i], [data-tooltip="Studio" i],
+        [aria-label="Google Workspace Studio" i], [title="Google Workspace Studio" i],
+        [aria-label="Open Google Drive" i], [data-tooltip="Open Google Drive" i]
+      ) {
+      display: none !important;
+    }
+
+    /* Preserve a way to open the conversations when Google collapses them. */
+    @media (min-width: 800px) {
+      html:has([data-section-type]) :is(#gb, header, [role="banner"])
+        :is(button, [role="button"]):is(
+          [aria-label="Main menu" i], [title="Main menu" i], [data-tooltip="Main menu" i],
+          [aria-label="Menu principale" i], [title="Menu principale" i]
+        ):not([aria-expanded="false"]) {
+        display: none !important;
+      }
+    }
+
+    /* Workspace side panel and its reveal handle. Match the panel by its
+       label or by the combination of Calendar and companion apps. */
+    :is(aside, div, section, [role="complementary"], [role="toolbar"], [role="tablist"]):is(
+      [aria-label="Side panel" i], [aria-label="Google Workspace side panel" i],
+      [aria-label="Pannello laterale" i], [aria-label="Pannello laterale di Google Workspace" i]
+    ):not(:has([data-section-type], main, [role="main"])),
+    :is(aside, [role="complementary"], [role="toolbar"], [role="tablist"], .bAw, .bq9)
+      :is([aria-label="Show side panel" i], [aria-label="Hide side panel" i],
+          [data-tooltip="Show side panel" i], [data-tooltip="Hide side panel" i]),
+    :is(button, [role="button"]):is(
+      [aria-label="Show side panel" i], [aria-label="Hide side panel" i],
+      [title="Show side panel" i], [title="Hide side panel" i],
+      [data-tooltip="Show side panel" i], [data-tooltip="Hide side panel" i],
+      [aria-label="Mostra pannello laterale" i], [aria-label="Nascondi pannello laterale" i]
+    ),
+    :is(aside, [role="complementary"], [role="toolbar"], [role="tablist"], .bAw, .bq9):not(
+      :has([data-section-type], main, [role="main"])
+    ):has(
+      :is([aria-label="Calendar" i], [aria-label="Google Calendar" i], [aria-label="Calendario" i],
+        [aria-label="Open Calendar" i], [data-tooltip="Calendar" i], [data-tooltip="Google Calendar" i])
+    ):has(
+      :is([aria-label="Keep" i], [aria-label="Tasks" i], [aria-label="Google Keep" i],
+        [aria-label="Google Tasks" i], [aria-label="Open Keep" i], [aria-label="Open Tasks" i],
+        [data-tooltip="Keep" i], [data-tooltip="Tasks" i])
+    ) {
+      display: none !important;
+    }
+
+    [data-gchat-presence="active"] { --gchat-dot-color: #34a853; }
+    [data-gchat-presence="busy"] { --gchat-dot-color: #ea4335; }
+    [data-gchat-presence="away"] { --gchat-dot-color: #fbbc04; }
+    [data-gchat-presence="offline"] { --gchat-dot-color: #9aa0a6; }
+
+    [data-gchat-presence] {
+      position: relative !important;
+      box-sizing: border-box;
+      inline-size: 42px !important;
+      min-inline-size: 42px !important;
+      max-inline-size: 42px !important;
+      block-size: 48px !important;
+      align-self: center !important;
+      vertical-align: middle !important;
+      margin-block: 0 !important;
+      background: transparent !important;
+      padding: 0 !important;
+      border-radius: 50% !important;
+      font-size: 0 !important;
+    }
+
+    /* Preserve the native popup and accessible name. The dot is our own
+       element because Google's button can already use its pseudo-elements. */
+    [data-gchat-presence] > :not(
+      [data-gchat-dot], [role="menu"], [role="listbox"], [role="dialog"],
+      :has([role="menu"], [role="listbox"], [role="dialog"])
+    ) {
+      opacity: 0 !important;
+      pointer-events: none;
+    }
+
+    [data-gchat-presence] > [data-gchat-dot] {
+      position: absolute !important;
+      display: block !important;
+      visibility: visible !important;
+      opacity: 1 !important;
+      inset: 50% auto auto 50% !important;
+      transform: translate(-50%, -50%) !important;
+      inline-size: 12px !important;
+      block-size: 12px !important;
+      border-radius: 50% !important;
+      background: var(--gchat-dot-color, #9aa0a6) !important;
+      box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 45%, transparent);
+      z-index: 1;
+      pointer-events: none;
+    }
+
+    [data-gchat-presence]:hover,
+    :is([data-gchat-new-chat], [data-gchat-tool]):hover {
+      background: color-mix(in srgb, currentColor 12%, transparent) !important;
+    }
+
+    [data-gchat-header-actions] {
+      display: inline-flex !important;
+      position: relative;
+      align-items: center;
+      box-sizing: border-box;
+      flex: 0 0 auto;
+      gap: 4px;
+      padding-inline: 8px;
+      vertical-align: middle;
+      color: var(--gm3-sys-color-on-surface, CanvasText);
+    }
+
+    [data-gchat-navigation] > [data-gchat-header-actions] {
+      order: -1; flex-wrap: nowrap; gap: 4px; padding: 4px 0;
+    }
+    body:has([data-gchat-account-button]) [data-gchat-account-bar]:not(:has([data-gchat-search-open], [role="search"]:focus-within)) {
+      display: none !important;
+    }
+    body:has([data-gchat-account-button]) [data-gchat-account-bar][data-gchat-account-open] {
+      display: block !important;
+      position: fixed !important;
+      inset: 50% auto auto 50% !important;
+      transform: translate(-50%, -50%);
+      width: min(390px, calc(100vw - 32px)) !important;
+      min-width: 0 !important;
+      background: var(--rail-bg, var(--gm3-sys-color-surface, Canvas)) !important;
+      border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+      border-radius: 14px;
+      box-shadow: 0 0 0 150vmax rgb(0 0 0 / 48%);
+      z-index: 20;
+    }
+    [data-gchat-account-close] {
+      position: absolute;
+      inset: 16px auto auto 12px;
+      z-index: 1;
+      width: 32px;
+      height: 32px;
+      border: 0;
+      border-radius: 6px;
+      color: inherit;
+      background: transparent;
+      cursor: pointer;
+      font-size: 19px;
+    }
+    [data-gchat-account-close][hidden] { display: none !important; }
+    [data-gchat-account-button] { order: 6; align-self: flex-start; margin: 4px 10px 10px; cursor: pointer; }
+    [data-gchat-sidebar], [data-gchat-sidebar] *, :has(> [data-gchat-sidebar]) { scrollbar-width: none; }
+    body:has([data-gchat-find]) :is(#gb,header,[role="banner"]) [role="search"]:has(input[name="q"]):not([data-gchat-search-open]):not(:focus-within) {
+      display: none !important;
+    }
+    [data-gchat-header-actions] [data-gchat-brand] { max-width: 105px; padding: 0; }
+    [data-gchat-brand] {
+      appearance: none;
+      border: 0;
+      padding: 0;
+      background: transparent;
+      color: inherit;
+      flex: 1 1 auto;
+      min-inline-size: 0;
+      inline-size: 105px;
+      cursor: pointer;
+      font: 600 14px/1 system-ui;
+    }
+
+    [data-gchat-original-logo] {
+      display: none !important;
+    }
+
+    [data-gchat-brand-image] {
+      display: block !important;
+      inline-size: 100% !important;
+      block-size: auto !important;
+      pointer-events: none;
+    }
+
+    :is([data-gchat-new-chat], [data-gchat-tool]) {
+      display: inline-grid !important;
+      place-items: center;
+      flex: none;
+      vertical-align: middle;
+      inline-size: 32px;
+      block-size: 32px;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      border-radius: 9px;
+      background: color-mix(in srgb, currentColor 12%, transparent);
+      color: inherit;
+      font: 400 24px/1 system-ui;
+      cursor: pointer;
+    }
+
+    :is([data-gchat-new-chat], [data-gchat-tool])[hidden] {
+      display: none !important;
+    }
+
+    [data-gchat-brand]:focus-visible,
+    :is([data-gchat-new-chat], [data-gchat-tool]):focus-visible {
+      outline: 2px solid AccentColor;
+      outline-offset: -2px;
+    }
+
+    /* Leave Google's control mounted so the New chat menu can anchor to it. */
+    [data-gchat-original-new-chat] {
+      position: absolute !important;
+      opacity: 0 !important;
+      pointer-events: none !important;
+    }
+
+    [data-gchat-sidebar-width] {
+      inline-size: var(--gchat-sidebar-width, 224px) !important;
+      min-inline-size: 0 !important;
+      max-inline-size: var(--gchat-sidebar-width, 224px) !important;
+    }
+
+    [data-gchat-sidebar-width="row"] {
+      flex-basis: var(--gchat-sidebar-width, 224px) !important;
+    }
+
+    [data-gchat-sidebar-resizer] {
+      position: fixed !important;
+      z-index: 20;
+      inline-size: 10px;
+      transform: translateX(-50%);
+      cursor: col-resize;
+      touch-action: none;
+      user-select: none;
+      color: var(--gm3-sys-color-on-surface, CanvasText);
+    }
+
+    body:has([data-gchat-sidebar-resizer]:not([hidden]))
+      :is([role="slider"], input[type="range"])[aria-label="Resize side navigation" i] {
+      visibility: hidden !important;
+    }
+
+    [data-gchat-sidebar-resizer][hidden] { display: none !important; }
+
+    [data-gchat-sidebar-resizer]::before {
+      content: '';
+      position: absolute;
+      inset: 0 auto 0 calc(50% - .5px);
+      inline-size: 1px;
+      background: color-mix(in srgb, currentColor 19%, transparent);
+    }
+
+    [data-gchat-sidebar-resizer]:is(:hover, :focus-visible, [data-dragging])::before {
+      inline-size: 2px;
+      background: AccentColor;
+    }
+
+    [data-gchat-sidebar] {
+      display: flex !important;
+      flex-direction: column !important;
+      --gchat-row-height: 30px;
+      --gchat-preview-height: 40px;
+      --gchat-divider: color-mix(in srgb, currentColor 14%, transparent);
+    }
+
+    /* Keep search and its popup inside Google's flexible header column. */
+    @media (min-width: 1000px) {
+      :is(#gb, header, [role="banner"]) [role="search"]:has(input[name="q"]) {
+        box-sizing: border-box;
+        max-inline-size: min(440px, 100%) !important;
+        margin-inline: 0 auto !important;
+      }
+    }
+
+    @media (max-width: 820px) {
+      [data-gchat-header-actions] { gap: 2px; padding-inline: 4px; }
+      [data-gchat-brand] { inline-size: 64px; }
+      [data-gchat-tools] { gap: 2px; }
+    }
+
+    /* Sidebar palettes adapted from spicetify-themes/Sleek/color.ini. */
+    [data-gchat-finder], [data-gchat-appearance] {
+      box-sizing: border-box; width: min(440px, calc(100vw - 32px)); max-height: 80vh;
+      padding: 16px; border: 1px solid color-mix(in srgb, CanvasText 20%, Canvas);
+      border-radius: 14px; background: Canvas; color: CanvasText; font: 14px/1.45 system-ui;
+    }
+    :is([data-gchat-finder], [data-gchat-appearance])::backdrop { background: rgb(0 0 0 / 40%); }
+    [data-gchat-finder] input, [data-gchat-appearance] textarea { width: 100%; box-sizing: border-box; padding: 8px; font: inherit; }
+    [data-gchat-results] { max-height: 50vh; overflow-y: auto; margin-block: 8px; }
+    [data-gchat-results] h3 { font: 600 12px system-ui; margin: 12px 6px 4px; }
+    [data-gchat-results] button { display: block; width: 100%; text-align: start; overflow-wrap: anywhere; }
+    :is([data-gchat-finder], [data-gchat-appearance]) button { font: inherit; color: inherit; background: transparent; padding: 6px 8px; border: 0; border-radius: 6px; cursor: pointer; }
+    :is([data-gchat-finder], [data-gchat-appearance]) button:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+    [data-gchat-finder] footer, [data-gchat-appearance] footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; }
+    [data-gchat-theme="light"], html[data-gchat-shell="light"] { --rail-bg: #f5f6fa; --rail-text: #242632; --rail-accent: #7898eb; color-scheme: light; }
+    [data-gchat-theme="dark"], html[data-gchat-shell="dark"] { --rail-bg: #25272c; --rail-text: #eceef3; --rail-accent: #a7b9f1; }
+    [data-gchat-theme="midnight"], html[data-gchat-shell="midnight"] { --rail-bg: #111827; --rail-text: #e4e9f4; --rail-accent: #93c5fd; }
+    [data-gchat-theme="system"], html[data-gchat-shell="system"] { --rail-bg: Canvas; --rail-text: CanvasText; --rail-accent: Highlight; color-scheme: light dark; }
+    [data-gchat-theme="cherry"], html[data-gchat-shell="cherry"] { --rail-bg: #131c26; --rail-text: #d7d7d7; --rail-accent: #ff84ac; }
+    [data-gchat-theme="coral"], html[data-gchat-shell="coral"] { --rail-bg: #131c26; --rail-text: #d7d7d7; --rail-accent: #f88379; }
+    [data-gchat-theme="wealthy"], html[data-gchat-shell="wealthy"] { --rail-bg: #202020; --rail-text: #dedede; --rail-accent: #8bc34a; }
+    html[data-gchat-shell] { --chat-panel: color-mix(in srgb,var(--rail-bg) 96%,var(--rail-text)); }
+    html[data-gchat-shell] :is(body,#gb,header,[role="banner"],main,[role="main"],[data-gchat-finder],[data-gchat-appearance],[role="dialog"],[role="menu"],[role="listbox"]) {
+      background-color: var(--rail-bg) !important;
+      color: var(--rail-text) !important;
+      --gm3-sys-color-background: var(--rail-bg);
+      --gm3-sys-color-surface-container: var(--chat-panel);
+      --gm3-sys-color-surface-container-low: var(--chat-panel);
+      --gm3-sys-color-surface-container-high: color-mix(in srgb,var(--rail-bg) 90%,var(--rail-text));
+      --gm3-sys-color-on-surface-variant: var(--rail-text);
+      --gm3-sys-color-surface: var(--rail-bg);
+      --gm3-sys-color-on-surface: var(--rail-text);
+      --gm3-sys-color-primary: var(--rail-accent);
+    }
+    html[data-gchat-shell] :is([role="search"],[contenteditable="true"][role="textbox"],[role="list"]:has([data-group-type]),[role="listitem"][data-group-type]) {
+      background-color: var(--chat-panel) !important; color: var(--rail-text) !important;
+    }
+    html[data-gchat-shell] [data-gchat-navigation] button[aria-current="page"] {
+      background: color-mix(in srgb,var(--rail-accent) 18%,var(--rail-bg)); color: var(--rail-text);
+      box-shadow: inset 3px 0 var(--rail-accent);
+    }
+    [data-gchat-theme] { background-color: var(--rail-bg) !important; color: var(--rail-text) !important; }
+    [data-gchat-theme] [data-gchat-navigation] { background-color: var(--rail-bg); }
+    [data-gchat-theme] [data-gchat-navigation] button[aria-current="page"] {
+      background: var(--rail-accent); color: var(--rail-bg);
+    }
+    [data-gchat-theme] :focus-visible { outline-color: var(--rail-accent) !important; }
+    [data-gchat-appearance-button] { order: 5; align-self: flex-start; margin-inline: 10px; cursor: pointer; }
+    [data-gchat-palette-sample] { margin-block: 10px; padding: 12px; border-radius: 8px; }
+    [data-gchat-palette-sample] > * { display: block; padding: 5px 8px; }
+    [data-gchat-palette-sample] div { background: var(--rail-accent, Highlight); color: var(--rail-bg, HighlightText); border-radius: 6px; }
+    [data-gchat-palette-sample] input { margin-top: 6px; }
+    [data-gchat-appearance] > input { margin: 8px 0; max-width: 100%; }
+    [data-gchat-theme-picker] {
+      order: 4; align-self: flex-start; margin: 4px 10px 10px; padding: 4px;
+      border: 1px solid var(--gchat-divider); border-radius: 6px;
+      background: var(--rail-bg, Canvas); color: var(--rail-text, CanvasText); font: inherit;
+      font-size: 12px; cursor: pointer;
+    }
+
+    [data-gchat-sidebar][data-gchat-compact] {
+      --gchat-row-height: 28px;
+    }
+
+    [data-gchat-navigation] {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 2;
+      background: var(--gchat-nav-surface, var(--gm3-sys-color-surface, Canvas));
+      padding: 4px 8px 7px;
+      display: grid;
+      gap: 4px;
+      flex: none;
+      order: -3;
+    }
+
+    [data-gchat-navigation] > div {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 2px;
+    }
+
+    [data-gchat-navigation] button {
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      min-block-size: 28px;
+      padding: 3px 6px;
+      min-inline-size: 0;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    [data-gchat-navigation] button[hidden], [data-gchat-native-shortcuts],
+    [data-gchat-tools][hidden], [data-gchat-sidebar] > [data-gchat-tool-section] {
+      display: none !important;
+    }
+
+    [data-gchat-find] {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      text-align: start;
+      min-block-size: 32px !important;
+      border: 1px solid var(--gchat-divider) !important;
+    }
+
+    [data-gchat-find] kbd {
+      font: inherit;
+      font-size: 10px;
+      opacity: .7;
+    }
+
+    [data-gchat-shortcut-actions] > button {
+      flex: 1 1 auto;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    [data-gchat-navigation] button:hover, [data-gchat-mode]:hover {
+      background: color-mix(in srgb, currentColor 12%, transparent);
+    }
+
+    [data-gchat-navigation] button:focus-visible,
+    [data-gchat-mode]:focus-visible {
+      outline: 2px solid AccentColor;
+      outline-offset: -2px;
+    }
+
+    [data-gchat-navigation] button[aria-current="page"] {
+      background: color-mix(in srgb, AccentColor 24%, transparent);
+    }
+
+    [data-gchat-sidebar] > [data-gchat-spaces] { order: -2; }
+    [data-gchat-sidebar] > [data-gchat-chats] { order: -1; }
+
+
+    [data-gchat-sidebar] > :is([data-gchat-spaces], [data-gchat-chats]) {
+      border-block-start: 1px solid var(--gchat-divider);
+      border-radius: 0 !important;
+      margin: 0 !important;
+      padding-block: 2px;
+      flex-shrink: 0;
+    }
+
+    [data-gchat-sidebar] [data-gchat-list-full],
+    [data-gchat-sidebar] [data-gchat-list-full] > div:first-child,
+    [data-gchat-list-full] div[jsslot][aria-labelledby],
+    [data-gchat-list-full] c-wiz[data-world-section-type] {
+      block-size: auto !important;
+      min-block-size: 0 !important;
+      overflow: visible !important;
+    }
+
+    [data-gchat-list-full] > [data-gchat-list-panel] {
+      translate: 0 var(--gchat-list-offset, 0px);
+      z-index: 3 !important;
+    }
+
+    [data-gchat-list-full] [role="list"]:has(> [data-group-id]) {
+      max-block-size: clamp(140px, 42vh, 360px);
+      overflow-y: auto !important;
+      scrollbar-width: thin;
+    }
+
+    [data-gchat-list-toggle] {
+      min-block-size: 29px;
+    }
+
+    [data-gchat-section-heading] {
+      position: relative !important;
+      min-block-size: 28px;
+      min-inline-size: 0;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    [data-gchat-section-heading]:hover {
+      background-color: color-mix(in srgb, currentColor 7%, transparent);
+    }
+
+    [data-gchat-section-heading]:focus-visible {
+      outline: 2px solid AccentColor;
+      outline-offset: -2px;
+    }
+
+    [data-gchat-section-heading] > :not([data-gchat-section-content]) {
+      opacity: 0 !important;
+    }
+
+    [data-gchat-section-content] {
+      position: absolute;
+      inset: 0 8px 0 9px;
+      display: grid;
+      grid-template-columns: 12px minmax(0, 1fr) !important;
+      align-items: center;
+      column-gap: 9px !important;
+      text-align: start;
+      pointer-events: none;
+    }
+
+    [data-gchat-section-content]::before {
+      content: '';
+      justify-self: center;
+      inline-size: 5px;
+      block-size: 5px;
+      border: solid currentColor;
+      border-width: 0 1.5px 1.5px 0;
+      opacity: .7;
+      transform: translateX(-1px) rotate(-45deg);
+    }
+
+    [data-gchat-section-heading][aria-expanded="true"] > [data-gchat-section-content]::before {
+      transform: translateY(-1px) rotate(45deg);
+    }
+
+    [data-gchat-section-title] {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      font: 600 12px/1.2 system-ui, sans-serif;
+    }
+
+    [data-gchat-section-count] {
+      box-sizing: border-box;
+      display: inline-grid !important;
+      place-items: center;
+      align-self: center;
+      inline-size: max-content !important;
+      min-inline-size: 19px;
+      block-size: 16px;
+      border-radius: 8px;
+      padding-inline: 5px;
+      background: color-mix(in srgb, currentColor 10%, transparent);
+      font: 600 10px/1 system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+
+    [data-gchat-section-count="empty"] { display: none !important; }
+
+    [data-gchat-sidebar] [role="listitem"][data-group-id] {
+      min-block-size: var(--gchat-row-height);
+    }
+
+    [data-gchat-sidebar] [role="listitem"][data-group-id] [role="link"] {
+      border-radius: 7px !important;
+      box-sizing: border-box;
+      min-block-size: var(--gchat-row-height);
+      padding-inline: 4px !important;
+    }
+
+    [data-gchat-sidebar]:not([data-gchat-compact]) [data-gchat-row-preview],
+    [data-gchat-sidebar]:not([data-gchat-compact]) [data-gchat-row-preview] [role="link"] {
+      min-block-size: var(--gchat-preview-height);
+    }
+
+    /* Leave the native click target mounted while adjusting its contents. */
+    [data-gchat-sidebar] [role="listitem"][data-group-id] [role="link"] > div:first-child {
+      padding-inline-start: 4px !important;
+    }
+
+    [data-gchat-sidebar] [role="listitem"][data-group-id] [role="link"] > div:first-child > div:first-child > :first-child {
+      transform: scale(1.16);
+      transform-origin: center;
+    }
+
+    [data-gchat-sidebar] [data-gchat-spaces] [role="listitem"][data-group-id] [role="link"] > div:first-child > div:first-child > :first-child {
+      transform: scale(1.25);
+    }
+
+    [data-gchat-sidebar]:not([data-gchat-compact]) [data-gchat-row-preview] [role="link"] > div:first-child > div:first-child {
+      transform: translateY(-7px);
+    }
+
+    [data-gchat-sidebar]:not([data-gchat-compact]) [data-gchat-row-preview] [role="link"] > div:first-child > div:first-child > :first-child {
+      translate: 0 7px;
+    }
+
+    [data-gchat-sidebar] [data-gchat-row-preview] [role="link"],
+    [data-gchat-sidebar] [data-gchat-row-time] [role="link"] {
+      position: relative !important;
+    }
+
+    [data-gchat-sidebar]:not([data-gchat-compact]) [data-gchat-row-time] [role="link"] > div:first-child {
+      flex: 1 1 0% !important;
+      min-inline-size: 0;
+    }
+
+    /* Put the inline time before Google's trailing controls, including when
+       the unread dot gives way to the hover actions. */
+    [data-gchat-sidebar]:not([data-gchat-compact]) [data-gchat-row-time] [role="link"] > :nth-child(n + 2):not([data-gchat-preview]) {
+      order: 1;
+    }
+
+    [data-gchat-preview] {
+      position: absolute;
+      inset: auto 30px 3px 40px;
+      display: flex;
+      gap: 5px;
+      justify-content: space-between;
+      color: color-mix(in srgb, currentColor 74%, transparent);
+      font: 400 10px/13px system-ui, sans-serif;
+      pointer-events: none;
+    }
+
+    [data-gchat-row-time] [data-gchat-preview] {
+      position: static;
+      flex: none;
+      align-self: center;
+      padding-inline: 5px;
+    }
+
+    [data-gchat-preview] > span {
+      min-inline-size: 0;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+
+    [data-gchat-preview] > time {
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    [data-gchat-preview] > [hidden], [data-gchat-compact] [data-gchat-preview] {
+      display: none !important;
+    }
+
+
+
+    [data-gchat-sidebar] [role="listitem"][data-group-id] [role="link"]:hover {
+      background-color: color-mix(in srgb, currentColor 8%, transparent);
+    }
+
+    [data-gchat-tools] { display: flex; gap: 4px; align-items: center; }
+    [data-gchat-tools] button { background: transparent; }
+    [data-gchat-tools] button::before { content: ''; width: 18px; height: 18px; }
+    [data-gchat-tool="drive"]::before {
+      background: conic-gradient(from 28deg, #fbbc04 0 33%, #4285f4 33% 67%, #34a853 67%);
+      clip-path: polygon(evenodd, 33% 4%, 66% 4%, 100% 64%, 82% 94%, 18% 94%, 0 64%, 33% 4%, 50% 34%, 33% 64%, 67% 64%, 50% 34%);
+    }
+    [data-gchat-tool="gemini"]::before {
+      background: linear-gradient(135deg, #669df6, #a487ea 60%, #ed9ca0);
+      border-radius: 0;
+      clip-path: polygon(50% 0, 60% 28%, 72% 40%, 100% 50%, 72% 60%, 60% 72%, 50% 100%, 40% 72%, 28% 60%, 0 50%, 28% 40%, 40% 28%);
+    }
+
+    [data-gchat-mode] {
+      order: 3;
+      flex-shrink: 0;
+      background: transparent;
+      border: 0;
+      border-radius: 6px;
+      color: inherit;
+      font: inherit;
+      font-size: 11px;
+      min-block-size: 26px;
+      text-align: start;
+      padding-inline: 10px;
+      cursor: pointer;
+    }
+  `;
+
+  function installChatLayout() {
+    // Chat itself may still be mounting when DOMContentLoaded fires.
+    if (!isChatPage() || !document.head || !document.body || document.getElementById('gchat-layout')) return;
+
+    const style = document.createElement('style');
+    style.id = 'gchat-layout';
+    style.textContent = CHAT_LAYOUT;
+    document.head.appendChild(style);
+    trackChatHeader();
+    document.addEventListener('click', (event) => {
+      const row = event.target.closest?.(SIDEBAR_ITEM);
+      if (row && event.target.closest('[role="link"]')) rememberConversation(row.getAttribute('data-group-id'));
+    }, true);
+    document.addEventListener('pointerover', showConversationName, { passive: true });
+  }
+
   /* ------------------------------------------------- unread message counter */
   /* Each sidebar section is a `data-section-type` block: 1 is Direct
    * messages, 2 is Spaces, 10 is Shortcuts. Its header toggle is labelled by
@@ -154,9 +1029,14 @@
   let sections = [];
   let badges = [];
 
+  const SECTION_TOGGLE = '[role="button"][aria-labelledby][aria-controls]';
+
+  function sectionLabelIds(toggle) {
+    return toggle?.getAttribute('aria-labelledby')?.trim().split(/\s+/) || [];
+  }
+
   function sectionBadge(section) {
-    const toggle = section.querySelector('[role="button"][aria-labelledby][aria-controls]');
-    const ids = toggle ? toggle.getAttribute('aria-labelledby').trim().split(/\s+/) : [];
+    const ids = sectionLabelIds(section.querySelector(SECTION_TOGGLE));
     return ids.length > 1 ? document.getElementById(ids[ids.length - 1]) : null;
   }
 
@@ -261,6 +1141,798 @@
     return root;
   }
 
+  // Only ids are remembered. Resolve names and actions against the current sidebar.
+  let recentIds = [];
+  let recentAccount = '';
+  function finderAccount() {
+    return location.origin + (location.pathname.match(/\/u\/\d+(?=\/|$)/)?.[0] || '');
+  }
+
+  function rememberConversation(id) {
+    if (recentAccount !== finderAccount()) recentIds = [];
+    recentAccount = finderAccount();
+    recentIds = [id, ...recentIds.filter((previous) => previous !== id)].slice(0, 6);
+  }
+
+  function openConversationFinder() {
+    const root = conversationToolbar?.root;
+    if (!root || typeof HTMLDialogElement === 'undefined') return focusSearch();
+    if (document.querySelector('[data-gchat-finder][open]')) return true;
+    const account = finderAccount();
+    if (recentAccount !== account) recentIds = [];
+    const dialog = document.createElement('dialog');
+    dialog.setAttribute('data-gchat-finder', '');
+    dialog.setAttribute('aria-label', 'Find people or spaces');
+    const input = document.createElement('input');
+    input.type = 'search';
+    input.placeholder = 'Find people or spaces';
+    input.setAttribute('aria-label', input.placeholder);
+    const results = document.createElement('div');
+    results.setAttribute('data-gchat-results', '');
+    const fullSearch = sidebarButton('Search all Google Chat', () => {
+      const query = input.value.trim();
+      dialog.close();
+      focusSearch(query);
+    });
+    const close = sidebarButton('Close', () => dialog.close());
+    const footer = document.createElement('footer');
+    footer.append(fullSearch, close);
+    const rows = new Map();
+    for (const row of root.querySelectorAll(SIDEBAR_ITEM)) {
+      const id = row.getAttribute('data-group-id');
+      const link = row.querySelector('[role="link"]');
+      const name = row.querySelector('[jsname="ZlM1Wd"]')?.firstElementChild?.lastElementChild?.textContent.trim() ||
+        link?.getAttribute('aria-label') || row.getAttribute('aria-label');
+      if (!id || !link || !name) continue;
+      const group = row.closest('[data-gchat-spaces]') ? 'Spaces' :
+        (row.querySelector('a[href*="/room/"]') ? 'Group chats' : row.querySelector('a[href*="/dm/"]') ? 'People' : 'Chats');
+      rows.set(id, { id, name, link, group });
+    }
+    function render() {
+      results.replaceChildren();
+      const query = input.value.trim().toLocaleLowerCase();
+      const grouped = new Map();
+      const recent = recentIds.map((id) => rows.get(id)).filter(Boolean);
+      if (!query && recent.length) grouped.set('Recent', recent);
+      for (const row of rows.values()) {
+        if (!row.name.toLocaleLowerCase().includes(query) || (!query && recent.includes(row))) continue;
+        if (!grouped.has(row.group)) grouped.set(row.group, []);
+        grouped.get(row.group).push(row);
+      }
+      for (const [label, entries] of grouped) {
+        const heading = document.createElement('h3');
+        heading.textContent = label;
+        results.append(heading);
+        for (const { id, name, link } of entries.slice(0, query ? 40 : 6)) {
+          results.append(sidebarButton(name, () => {
+            dialog.close();
+            if (account !== finderAccount() || !link.isConnected) return;
+            rememberConversation(id);
+            link.click();
+          }));
+        }
+      }
+      if (!results.childElementCount) results.textContent = 'No matching conversations in the sidebar.';
+    }
+    input.addEventListener('input', render);
+    dialog.addEventListener('keydown', (event) => {
+      if (event.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        dialog.close();
+        return;
+      }
+      const choices = [...results.querySelectorAll('button'), fullSearch];
+      const index = choices.indexOf(document.activeElement);
+      if (event.key === 'Enter' && document.activeElement === input) {
+        event.preventDefault();
+        choices[0].click();
+      } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
+        event.preventDefault();
+        const next = event.key === 'ArrowDown' ? index + 1 : (index < 0 ? choices.length - 1 : index - 1);
+        choices[(next + choices.length) % choices.length].focus();
+      }
+    });
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    dialog.append(input, results, footer);
+    document.body.append(dialog);
+    render();
+    dialog.showModal();
+    input.focus();
+    return true;
+  }
+
+  const SHORTCUTS = [
+    { key: 'home', title: 'Home', name: /^(?:Home|Pagina iniziale)$/i },
+    { key: 'mentions', title: 'Mentions', name: /^(?:Mentions|Menzioni)(?:\s*\d+.*)?$/i },
+    { key: 'starred', title: 'Starred', name: /^(?:Starred|Speciali)$/i },
+    { key: 'drafts', title: 'Drafts', name: /^(?:Drafts|Bozze)(?:\s*\d+.*)?$/i }
+  ];
+  const SHORTCUT_CONTROLS = 'a, button, [role="treeitem"], [role="link"], [role="button"], [role="option"], [role="menuitem"], [tabindex]';
+
+  function nativeShortcutSection() {
+    return document.querySelector('[data-section-type="10"]');
+  }
+
+  function findChatShortcut(section, shortcut) {
+    if (!section) return null;
+    const { key, name } = shortcut;
+    const linked = section.querySelector(
+      'a[href$="/app/' + key + '"], a[href$="/chat/' + key + '"], a[href$="#chat/' + key + '"]'
+    );
+    if (linked) return linked;
+    const controls = section.querySelectorAll(SHORTCUT_CONTROLS);
+    for (const control of controls) {
+      const labelledBy = (control.getAttribute('aria-labelledby') || '').split(/\s+/)
+        .map((id) => document.getElementById(id)?.textContent.trim()).filter(Boolean).join(' ');
+      const labels = [control.getAttribute('aria-label'), labelledBy, control.getAttribute('data-tooltip'), control.textContent];
+      if (labels.some((label) => label && name.test(label.trim()))) return control;
+    }
+    // Some releases label only the text inside Google's clickable row.
+    for (const label of section.querySelectorAll('span, div')) {
+      if (!name.test(label.textContent?.trim() || '')) continue;
+      const row = label.closest(SHORTCUT_CONTROLS);
+      if (row && row !== section && section.contains(row)) return row;
+    }
+    return null;
+  }
+
+  function goChatHome() {
+    if (!isChatPage()) return;
+    if (location.hash === '#chat/home' || /\/app\/home\/?$/.test(location.pathname)) return;
+    const native = findChatShortcut(nativeShortcutSection(), SHORTCUTS[0]);
+    if (native) {
+      native.click();
+      return;
+    }
+
+    // Use the current account and current document. Navigation through
+    // WebviewWindow::navigate sends this host through Google's start redirect.
+    if (location.origin === CHAT_ORIGINS[0]) {
+      if (location.hash !== '#chat/home') location.hash = 'chat/home';
+    } else {
+      const account = location.pathname.match(/^\/u\/\d+(?=\/|$)/)?.[0] || '';
+      const home = account + '/app/home';
+      if (location.pathname === home) return;
+      const state = history.state;
+      history.pushState(state, '', home);
+      window.dispatchEvent(new PopStateEvent('popstate', { state }));
+    }
+  }
+
+  let conversationToolbar = null;
+  let compactSidebar = false;
+  const appShortcuts = [
+    { key: 'drive', title: 'Google Drive', name: /^(?:Google Drive|Drive)$/i },
+    { key: 'gemini', title: 'Gemini', name: /^(?:(?:Ask|Chiedi a) )?Gemini$/i }
+  ];
+  const openedToolSections = new WeakSet();
+  const initializedSections = new Map();
+
+  function sidebarButton(label, action) {
+    const control = document.createElement('button');
+    control.type = 'button';
+    control.textContent = label;
+    control.addEventListener('click', action);
+    return control;
+  }
+
+  const SIDEBAR_DEFAULT_WIDTH = 224;
+  const SIDEBAR_MIN_WIDTH = 196;
+  const SIDEBAR_MAX_WIDTH = 420;
+  const SIDEBAR_WIDTH_KEY = 'gchat.sidebarWidth';
+  let sidebarResize = null;
+
+  function savedSidebarWidth() {
+    try {
+      return Number(window.localStorage.getItem(SIDEBAR_WIDTH_KEY)) || SIDEBAR_DEFAULT_WIDTH;
+    } catch {
+      return SIDEBAR_DEFAULT_WIDTH;
+    }
+  }
+
+  function removeSidebarResizer() {
+    if (!sidebarResize) return;
+    sidebarResize.observer.disconnect();
+    window.removeEventListener('resize', sidebarResize.refresh);
+    sidebarResize.handle.remove();
+    for (const wrapper of sidebarResize.wrappers) wrapper.removeAttribute('data-gchat-sidebar-width');
+    sidebarResize = null;
+  }
+
+  function installSidebarResizer(shell) {
+    if (!shell || sidebarResize?.shell === shell) return;
+    removeSidebarResizer();
+
+    // Only the equal-width wrappers belong to the sidebar. A flex basis
+    // must apply along the horizontal axis or it also chops off the list.
+    const originalWidth = shell.offsetWidth;
+    const wrappers = [];
+    for (let node = shell; originalWidth > 0 && node?.parentElement && node.offsetWidth === originalWidth; node = node.parentElement) {
+      wrappers.push(node);
+    }
+    if (!wrappers.length) return;
+    for (const node of wrappers) {
+      const parent = getComputedStyle(node.parentElement);
+      const isHorizontal = parent.display.includes('flex') && parent.flexDirection.startsWith('row');
+      node.setAttribute('data-gchat-sidebar-width', isHorizontal ? 'row' : '');
+    }
+
+    const handle = document.createElement('div');
+    handle.setAttribute('data-gchat-sidebar-resizer', '');
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-orientation', 'vertical');
+    handle.setAttribute('aria-label', 'Resize sidebar');
+    handle.tabIndex = 0;
+    document.body.append(handle);
+    let preferred = savedSidebarWidth();
+    let drag = null;
+
+    function maxWidth() {
+      return Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, window.innerWidth - 360));
+    }
+
+    function refresh() {
+      const width = Math.min(maxWidth(), Math.max(SIDEBAR_MIN_WIDTH, Math.round(preferred)));
+      document.documentElement.style.setProperty('--gchat-sidebar-width', width + 'px');
+      const bounds = shell.getBoundingClientRect();
+      handle.hidden = !bounds.width || !bounds.height;
+      handle.style.left = bounds.right + 'px';
+      handle.style.top = bounds.top + 'px';
+      handle.style.height = bounds.height + 'px';
+      handle.setAttribute('aria-valuemin', SIDEBAR_MIN_WIDTH);
+      handle.setAttribute('aria-valuemax', maxWidth());
+      handle.setAttribute('aria-valuenow', width);
+      handle.setAttribute('aria-valuetext', width + ' pixels');
+      const panel = conversationToolbar?.root.querySelector('[data-gchat-list-full] > [data-gchat-list-panel]');
+      if (panel) alignListPanel(panel);
+    }
+
+    function save() {
+      preferred = Number(handle.getAttribute('aria-valuenow'));
+      try { window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(preferred)); } catch {}
+    }
+
+    handle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || drag) return;
+      drag = { id: event.pointerId, x: event.clientX, width: Number(handle.getAttribute('aria-valuenow')) };
+      handle.setPointerCapture(event.pointerId);
+      handle.setAttribute('data-dragging', '');
+      event.preventDefault();
+    });
+    handle.addEventListener('pointermove', (event) => {
+      if (event.pointerId !== drag?.id) return;
+      preferred = drag.width + event.clientX - drag.x;
+      refresh();
+    });
+    handle.addEventListener('lostpointercapture', (event) => {
+      if (event.pointerId !== drag?.id) return;
+      drag = null;
+      handle.removeAttribute('data-dragging');
+      save();
+    });
+    handle.addEventListener('keydown', (event) => {
+      const width = Number(handle.getAttribute('aria-valuenow'));
+      const step = event.shiftKey ? 24 : 8;
+      const widths = { ArrowLeft: width - step, ArrowRight: width + step, Home: SIDEBAR_MIN_WIDTH, End: maxWidth() };
+      if (!Object.hasOwn(widths, event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      preferred = widths[event.key];
+      refresh();
+      save();
+    });
+    handle.addEventListener('dblclick', () => {
+      preferred = SIDEBAR_DEFAULT_WIDTH;
+      refresh();
+      save();
+    });
+
+    const observer = new ResizeObserver(refresh);
+    observer.observe(shell);
+    window.addEventListener('resize', refresh, { passive: true });
+    sidebarResize = { shell, wrappers, observer, refresh, handle };
+    refresh();
+  }
+
+  function refreshChatNavigation() {
+    if (!isChatPage() || sections.length < 2) {
+      removeSidebarResizer();
+      return;
+    }
+
+    const root = sidebarRoot();
+    const direct = sections.find((section) => section.getAttribute?.('data-section-type') === '1');
+    const spaces = sections.find((section) => section.getAttribute?.('data-section-type') === '2');
+    if (!root || direct?.parentElement !== root || spaces?.parentElement !== root) {
+      removeSidebarResizer();
+      return;
+    }
+
+    installSidebarResizer(root.closest?.('c-wiz[data-ogpc]'));
+    if (conversationToolbar?.root !== root || !root.contains(conversationToolbar.toolbar)) {
+      if (conversationToolbar) {
+        const { tools, toolbar, mode, themePicker, appearance, account } = conversationToolbar;
+        for (const control of [tools, toolbar, mode, themePicker, appearance, account]) control.remove();
+        document.querySelector('[data-gchat-appearance][open]')?.close();
+        document.querySelector('[data-gchat-finder][open]')?.close();
+      }
+      root.setAttribute('data-gchat-sidebar', '');
+      const toolbar = document.createElement('nav');
+      toolbar.setAttribute('data-gchat-navigation', '');
+      toolbar.setAttribute('aria-label', 'Chat navigation');
+      for (let surface = root; surface; surface = surface.parentElement) {
+        const color = getComputedStyle(surface).backgroundColor;
+        if (color && color !== 'transparent' && color !== 'rgba(0, 0, 0, 0)') {
+          toolbar.style.setProperty('--gchat-nav-surface', color);
+          break;
+        }
+      }
+      const find = sidebarButton('Find people or spaces', openConversationFinder);
+      find.setAttribute('data-gchat-find', '');
+      const key = document.createElement('kbd');
+      key.textContent = onMac ? '⌘K' : 'Ctrl+K';
+      key.setAttribute('aria-hidden', 'true');
+      find.append(key);
+
+      const shortcutRow = document.createElement('div');
+      shortcutRow.setAttribute('data-gchat-shortcut-actions', '');
+      const home = sidebarButton('Home', goChatHome);
+      shortcutRow.append(home);
+      const shortcutButtons = SHORTCUTS.slice(1).map((shortcut) => {
+        const control = sidebarButton(shortcut.title, () => {
+          findChatShortcut(nativeShortcutSection(), shortcut)?.click();
+        });
+        control.hidden = true;
+        shortcutRow.append(control);
+        return { shortcut, control };
+      });
+
+      const tools = document.createElement('div');
+      tools.setAttribute('data-gchat-tools', '');
+      const appButtons = appShortcuts.map((shortcut) => {
+        const entry = { shortcut, target: null };
+        const button = sidebarButton('', () => entry.target?.click());
+        button.setAttribute('aria-label', shortcut.title);
+        button.title = shortcut.title;
+        button.setAttribute('data-gchat-tool', shortcut.key);
+        tools.append(button);
+        return Object.assign(entry, { button });
+      });
+      const mode = sidebarButton('Compact rows', () => {
+        compactSidebar = !compactSidebar;
+        updateSidebarControls();
+        updateUnread();
+      });
+      mode.setAttribute('data-gchat-mode', '');
+      toolbar.append(find, shortcutRow);
+      (headerActions?.group || toolbar).append(tools);
+      if (headerActions) mountBrandActions(headerActions.group, toolbar);
+      root.prepend(toolbar);
+      const themePicker = document.createElement('select');
+      themePicker.setAttribute('data-gchat-theme-picker', '');
+      themePicker.setAttribute('aria-label', 'Sidebar theme');
+      themePicker.title = 'Sidebar theme';
+      const themes = ['Default', 'System', 'Light', 'Dark', 'Midnight', 'Cherry', 'Coral', 'Wealthy', 'Custom'];
+      for (const name of themes) {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = 'Theme · ' + name;
+        themePicker.append(option);
+      }
+      // Accept only literal colors so imported palettes cannot load resources.
+      function parsePalette(raw) {
+        if (typeof raw !== 'string' || raw.length > 2048) return null;
+        try {
+          const values = JSON.parse(raw);
+          const keys = ['background', 'text', 'accent'];
+          if (!values || Object.keys(values).length !== keys.length ||
+              !keys.every((key) => typeof values[key] === 'string' && /^#[\da-f]{6}$/i.test(values[key]))) return null;
+          return values;
+        } catch { return null; }
+      }
+      let palette;
+      try { palette = parsePalette(window.localStorage.getItem('gchat.customPalette')); } catch {}
+      function paintPalette(element, values) {
+        for (const [key, css] of Object.entries({ background: 'bg', text: 'text', accent: 'accent' })) {
+          element.style.setProperty('--rail-' + css, values[key]);
+        }
+      }
+      function openAppearance() {
+        const dialog = document.createElement('dialog');
+        dialog.setAttribute('data-gchat-appearance', '');
+        dialog.setAttribute('aria-label', 'Appearance');
+        const preview = document.createElement('section');
+        preview.setAttribute('data-gchat-palette-sample', '');
+        const message = document.createElement('strong');
+        message.textContent = 'Unread conversation';
+        const selected = document.createElement('div');
+        selected.textContent = 'Selected conversation';
+        const composer = document.createElement('input');
+        composer.placeholder = 'Write a message';
+        composer.readOnly = true;
+        composer.setAttribute('aria-label', 'Composer preview');
+        preview.append(message, selected, composer);
+        const choice = themePicker.cloneNode(true);
+        choice.removeAttribute('data-gchat-theme-picker');
+        choice.setAttribute('aria-label', 'Preview theme');
+        choice.value = themePicker.value;
+        const editor = document.createElement('textarea');
+        editor.rows = 4;
+        editor.setAttribute('aria-label', 'Palette JSON');
+        const file = document.createElement('input');
+        file.type = 'file';
+        file.accept = '.json,application/json';
+        file.setAttribute('aria-label', 'Import palette file');
+        const note = document.createElement('div');
+        note.setAttribute('role', 'status');
+        function sample() {
+          preview.removeAttribute('style');
+          preview.setAttribute('data-gchat-theme', choice.value.toLowerCase());
+          if (choice.value === 'Custom' && palette) paintPalette(preview, palette);
+          const css = getComputedStyle(preview);
+          const colors = {
+            background: css.getPropertyValue('--rail-bg').trim(),
+            text: css.getPropertyValue('--rail-text').trim(),
+            accent: css.getPropertyValue('--rail-accent').trim()
+          };
+          // Resolve system colors into portable hex before exporting.
+          const context = document.createElement('canvas').getContext('2d');
+          for (const key of Object.keys(colors)) {
+            context.fillStyle = colors[key] || ({background:'Canvas', text:'CanvasText', accent:'Highlight'})[key];
+            colors[key] = context.fillStyle;
+          }
+          editor.value = JSON.stringify(colors, null, 2);
+          note.textContent = '';
+        }
+        function validateEditor() {
+          const values = parsePalette(editor.value);
+          if (values) {
+            choice.value = 'Custom';
+            preview.setAttribute('data-gchat-theme', 'custom');
+            paintPalette(preview, values);
+          }
+          note.textContent = values ? '' : 'Use six-digit hex colors for background, text and accent.';
+          return values;
+        }
+        editor.addEventListener('input', validateEditor);
+        file.addEventListener('change', async () => {
+          const upload = file.files[0];
+          if (!upload) return;
+          if (upload.size > 2048) { note.textContent = 'Choose a palette smaller than 2 KB.'; return; }
+          try { editor.value = await upload.text(); validateEditor(); }
+          catch { note.textContent = 'Could not read the file.'; }
+        });
+        choice.addEventListener('change', sample);
+        const footer = document.createElement('footer');
+        footer.append(sidebarButton('Export JSON', () => {
+          if (!parsePalette(editor.value)) return;
+          const link = document.createElement('a');
+          link.href = URL.createObjectURL(new Blob([editor.value], { type: 'application/json' }));
+          link.download = 'chat-palette.json';
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        }), sidebarButton('Reset', () => { choice.value = 'Default'; sample(); }),
+        sidebarButton('Cancel', () => dialog.close()), sidebarButton('Apply', () => {
+          const colors = parsePalette(editor.value);
+          if (!colors) { validateEditor(); return; }
+          if (choice.value === 'Custom') {
+            palette = colors;
+            try { window.localStorage.setItem('gchat.customPalette', JSON.stringify(colors)); } catch {}
+          }
+          applyTheme(choice.value);
+          try { window.localStorage.setItem('gchat.sidebarTheme', themePicker.value); } catch {}
+          dialog.close();
+        }));
+        dialog.append(choice, preview, editor, file, note, footer);
+        dialog.addEventListener('close', () => dialog.remove(), { once: true });
+        document.body.append(dialog);
+        dialog.showModal();
+        sample();
+      }
+      function applyTheme(name) {
+        themePicker.value = themes.includes(name) ? name : 'Default';
+        if (themePicker.value === 'Custom' && !palette) themePicker.value = 'Default';
+        for (const name of ['--rail-bg', '--rail-text', '--rail-accent']) root.style.removeProperty?.(name);
+        const shell = document.documentElement;
+        for (const name of ['--rail-bg', '--rail-text', '--rail-accent']) shell.style.removeProperty?.(name);
+        if (themePicker.value === 'Custom') {
+          paintPalette(root, palette);
+          paintPalette(shell, palette);
+        }
+        if (themePicker.value === 'Default') shell.removeAttribute('data-gchat-shell');
+        else shell.setAttribute('data-gchat-shell', themePicker.value.toLowerCase());
+        if (themePicker.value === 'Default') root.removeAttribute('data-gchat-theme');
+        else root.setAttribute('data-gchat-theme', themePicker.value.toLowerCase());
+      }
+      let savedTheme;
+      try { savedTheme = window.localStorage.getItem('gchat.sidebarTheme'); } catch {}
+      applyTheme(savedTheme);
+      themePicker.addEventListener('change', () => {
+        applyTheme(themePicker.value);
+        try { window.localStorage.setItem('gchat.sidebarTheme', themePicker.value); } catch {}
+      });
+      const appearance = sidebarButton('Appearance…', openAppearance);
+      appearance.setAttribute('data-gchat-appearance-button', '');
+      const account = sidebarButton('Account & settings', () => {
+        const header = headerActions?.header;
+        if (!header) return;
+        const close = sidebarButton('×', closeAccount);
+        close.setAttribute('aria-label', 'Close account controls');
+        close.setAttribute('data-gchat-account-close', '');
+        function closeAccount() {
+          header.removeAttribute('data-gchat-account-open');
+          header.removeEventListener('keydown', onEscape);
+          close.remove();
+          account.setAttribute('aria-expanded', 'false');
+          account.focus();
+        }
+        function onEscape(event) {
+          if (event.key === 'Escape' && event.target === close) closeAccount();
+        }
+        if (header.hasAttribute('data-gchat-account-open')) {
+          header.querySelector('[data-gchat-account-close]')?.click();
+          return;
+        }
+        header.setAttribute('data-gchat-account-open', '');
+        account.setAttribute('aria-expanded', 'true');
+        header.prepend(close);
+        header.addEventListener('keydown', onEscape);
+        close.focus();
+      });
+      account.setAttribute('data-gchat-account-button', '');
+      account.setAttribute('aria-expanded', 'false');
+      root.append(mode, themePicker, appearance, account);
+      conversationToolbar = { root, toolbar, home, shortcutButtons, tools, appButtons, mode, themePicker, appearance, account };
+      updateSidebarControls();
+    }
+
+    // Match keyboard and VoiceOver order to the visible Spaces-first order.
+    if ([...root.children].indexOf(spaces) > [...root.children].indexOf(direct)) {
+      root.insertBefore(spaces, direct);
+    }
+    styleConversationSection(spaces, 'spaces');
+    styleConversationSection(direct, 'chats');
+    refreshListExtent(spaces);
+    refreshListExtent(direct);
+    refreshConversationPreviews(root);
+    const { appButtons, tools } = conversationToolbar;
+    for (const entry of appButtons) entry.target = null;
+    for (const section of root.children) {
+      if (!section.hasAttribute('data-section-type') || section === direct || section === spaces ||
+          section.getAttribute('data-section-type') === '10') continue;
+      const toggle = section.querySelector(SECTION_TOGGLE);
+      const heading = document.getElementById(sectionLabelIds(toggle)[0] || '')?.textContent.trim();
+      const toolSection = /^(?:Apps?|Agents?|Agenti|Applicazioni)$/i.test(heading || '');
+      if (heading && !toolSection) continue;
+      let found = false;
+      for (const entry of appButtons) {
+        const target = findChatShortcut(section, entry.shortcut);
+        if (target) {
+          entry.target = target;
+          found = true;
+        }
+      }
+      if (!found && toolSection && toggle?.getAttribute('aria-expanded') === 'false' &&
+          !openedToolSections.has(section)) {
+        openedToolSections.add(section);
+        toggle.click();
+      }
+      section.toggleAttribute('data-gchat-tool-section', found || toolSection);
+    }
+    for (const { button, target } of appButtons) button.hidden = !target;
+    tools.hidden = appButtons.every(({ target }) => !target);
+    if (headerActions?.compose.hidden) updateHeaderActions(headerActions.header);
+    refreshShortcutButtons(conversationToolbar);
+  }
+
+  function updateSidebarControls() {
+    const { root, mode } = conversationToolbar;
+    root.toggleAttribute('data-gchat-compact', compactSidebar);
+    mode.setAttribute('aria-pressed', compactSidebar);
+  }
+
+  function styleConversationSection(section, type) {
+    section.setAttribute('data-gchat-' + type, '');
+    const toggle = section.querySelector(SECTION_TOGGLE);
+    if (!toggle?.setAttribute) return;
+    const heading = document.getElementById(sectionLabelIds(toggle)[0] || '');
+    if (type === 'chats' && heading && /^(?:Direct messages|Messaggi diretti)$/i.test(heading.textContent.trim())) {
+      heading.textContent = 'Chats';
+    }
+    if (heading?.textContent.trim()) updateSectionHeading(toggle, heading, sectionBadge(section));
+    if (initializedSections.get(type) === section) return;
+    const previous = initializedSections.get(type);
+    const previousToggle = previous?.querySelector(SECTION_TOGGLE);
+    const shouldExpand = !previousToggle || previousToggle.getAttribute('aria-expanded') !== 'false';
+    initializedSections.set(type, section);
+    if (shouldExpand && toggle.getAttribute('aria-expanded') === 'false') toggle.click();
+  }
+
+  function updateSectionHeading(toggle, heading, badge) {
+    // The native button still owns disclosure, keyboard focus and the
+    // aria-labelledby text. Draw the label and arrow together, and style
+    // Google's existing unread count in its own trailing control.
+    let content = toggle.querySelector('[data-gchat-section-content]');
+    if (!content) {
+      content = document.createElement('span');
+      content.setAttribute('data-gchat-section-content', '');
+      content.setAttribute('aria-hidden', 'true');
+      const title = document.createElement('span');
+      title.setAttribute('data-gchat-section-title', '');
+      content.append(title);
+      toggle.append(content);
+      toggle.setAttribute('data-gchat-section-heading', '');
+    }
+    const title = content.firstElementChild;
+    const name = heading.textContent.trim();
+    if (title.textContent !== name) title.textContent = name;
+    if (badge) {
+      badge.setAttribute('data-gchat-section-count', Number.parseInt(badge.textContent, 10) > 0 ? '' : 'empty');
+    }
+  }
+
+  function refreshListExtent(section) {
+    for (const control of section.querySelectorAll('button, [role="button"]')) {
+      if (control.closest('[data-group-id]')) continue;
+      const label = control.getAttribute('aria-label') || control.textContent.trim();
+      if (!/^(?:Show (?:all|fewer)(?: for .+)?|Mostra (?:tutt[ie]|meno)(?: .+)?)$/i.test(label)) continue;
+      control.setAttribute('data-gchat-list-toggle', '');
+      const expanded = /^(?:Show fewer|Mostra meno)\b/i.test(label);
+      section.toggleAttribute('data-gchat-list-full', expanded);
+      const panel = section.firstElementChild;
+      if (expanded && panel?.contains(control)) alignListPanel(panel);
+      else if (panel?.hasAttribute('data-gchat-list-panel')) panel.removeAttribute('data-gchat-list-panel');
+      return;
+    }
+    section.removeAttribute('data-gchat-list-full');
+    section.firstElementChild?.removeAttribute('data-gchat-list-panel');
+  }
+
+  function alignListPanel(panel) {
+    // When Google opens its full list it places the panel above the section.
+    // Keep its title and first items below the app's sticky navigation.
+    const { root, toolbar } = conversationToolbar;
+    const applied = Number(panel.getAttribute('data-gchat-list-panel'));
+    const bounds = panel.getBoundingClientRect();
+    const naturalTop = bounds.top - applied;
+    const top = toolbar.getBoundingClientRect().bottom;
+    const bottom = root.getBoundingClientRect().bottom;
+    const offset = Math.round(Math.max(top, Math.min(naturalTop, bottom - bounds.height)) - naturalTop);
+    if (!panel.hasAttribute('data-gchat-list-panel') || offset !== applied) {
+      panel.setAttribute('data-gchat-list-panel', offset);
+      panel.style.setProperty('--gchat-list-offset', offset + 'px');
+    }
+  }
+
+  function refreshShortcutButtons(navigation) {
+    const section = nativeShortcutSection();
+    const home = findChatShortcut(section, SHORTCUTS[0]);
+    const shortcuts = navigation.shortcutButtons.map(({ shortcut, control }) => ({
+      control, native: findChatShortcut(section, shortcut)
+    }));
+    const grouped = !!(home && shortcuts.slice(0, 2).every(({ native }) => native));
+    for (const { control, native } of shortcuts) {
+      const show = grouped && !!native;
+      if (control.hidden === show) control.hidden = !show;
+      updateShortcutSelection(control, native);
+    }
+    updateShortcutSelection(navigation.home, home);
+    // Keep Google's section visible if its controls can't all be resolved.
+    if (section) {
+      if (grouped && !section.hasAttribute('data-gchat-native-shortcuts')) {
+        section.setAttribute('data-gchat-native-shortcuts', '');
+      } else if (!grouped && section.hasAttribute('data-gchat-native-shortcuts')) {
+        section.removeAttribute('data-gchat-native-shortcuts');
+      }
+    }
+  }
+
+  function updateShortcutSelection(control, native) {
+    const route = location.hash.startsWith('#chat/') ? location.hash.split('/').pop() : location.pathname.split('/').pop();
+    const shortcut = SHORTCUTS.find((item) => item.key === route);
+    const active = shortcut ? control.textContent === shortcut.title :
+      native?.matches?.('[aria-current="page"], [aria-current="true"], [aria-selected="true"]');
+    if (active && !control.hasAttribute('aria-current')) control.setAttribute('aria-current', 'page');
+    else if (!active && control.hasAttribute('aria-current')) control.removeAttribute('aria-current');
+  }
+
+  // Home and the sidebar share data-group-id and a millisecond timestamp.
+  // Read only Google's rendered snippet for that conversation and keep it in
+  // this document. The cache is never logged, persisted or sent to Rust.
+  const PREVIEW_LIMIT = 200;
+  const SNIPPET_ROW = '[role="listitem"][data-group-id][data-display-timestamp]';
+  const SNIPPET = '[jsname="JzStRd"]';
+  const SIDEBAR_ITEM = ':is([data-gchat-chats], [data-gchat-spaces]) [role="listitem"][data-group-id]';
+  const previews = new Map();
+  let previewAccount;
+  let previewWatch = null;
+  let previewLists = new Set();
+
+  function collectRenderedPreviews() {
+    const account = location.origin + (location.pathname.match(/\/u\/\d+(?=\/|$)/)?.[0] || '');
+    if (previewAccount !== account) {
+      recentIds = [];
+      recentAccount = account;
+      document.querySelector('[data-gchat-finder]')?.close();
+      previews.clear();
+      previewAccount = account;
+    }
+    const lists = new Set();
+    for (const snippet of document.querySelectorAll(SNIPPET_ROW + ' ' + SNIPPET)) {
+      const row = snippet.closest(SNIPPET_ROW);
+      if (!row) continue;
+      const list = row.closest('[role="list"]');
+      if (list) lists.add(list);
+      const id = row.getAttribute('data-group-id');
+      const timestamp = row.getAttribute('data-display-timestamp');
+      const message = snippet.textContent.replace(/\s+/g, ' ').trim().slice(0, 240);
+      if (!id || !/^\d{13}$/.test(timestamp) || !message) continue;
+      const previous = previews.get(id);
+      if (previous && Number(previous.timestamp) > Number(timestamp)) continue;
+      previews.delete(id);
+      previews.set(id, { timestamp, message });
+    }
+    if (lists.size !== previewLists.size || [...lists].some((list) => !previewLists.has(list))) {
+      if (!previewWatch) previewWatch = new MutationObserver(scheduleRead);
+      previewWatch.disconnect();
+      for (const list of lists) previewWatch.observe(list, CONTENT);
+      previewLists = lists;
+    }
+    while (previews.size > PREVIEW_LIMIT) previews.delete(previews.keys().next().value);
+  }
+
+  const sidebarTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+  const sidebarDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+
+  function previewTime(timestamp) {
+    if (!/^\d{13}$/.test(timestamp)) return '';
+    const date = new Date(Number(timestamp));
+    return (date.toDateString() === new Date().toDateString() ? sidebarTime : sidebarDate).format(date);
+  }
+
+  function refreshConversationPreviews(root) {
+    collectRenderedPreviews();
+    const rows = root.querySelectorAll(SIDEBAR_ITEM);
+    for (const row of rows) {
+      const link = row.querySelector('[role="link"]');
+      if (!link) continue;
+      const id = row.getAttribute('data-group-id');
+      const timestamp = row.getAttribute('data-display-timestamp');
+      const cached = previews.get(id);
+      const message = cached && (!timestamp || Number(cached.timestamp) >= Number(timestamp)) ? cached.message : '';
+      const time = previewTime(timestamp || cached?.timestamp || '');
+      row.toggleAttribute('data-gchat-row-preview', !!message);
+      row.toggleAttribute('data-gchat-row-time', !message && !!time);
+      let preview = link.querySelector('[data-gchat-preview]');
+      if (!message && !time) {
+        preview?.remove();
+        continue;
+      }
+      if (!preview) {
+        preview = document.createElement('span');
+        preview.setAttribute('data-gchat-preview', '');
+        preview.append(document.createElement('span'), document.createElement('time'));
+        link.append(preview);
+      }
+      const [text, stamp] = preview.children;
+      if (text.textContent !== message) text.textContent = message;
+      if (stamp.textContent !== time) stamp.textContent = time;
+      text.hidden = !message;
+      stamp.hidden = !time;
+    }
+  }
+
+  function showConversationName(event) {
+    const row = event.target.closest?.('[data-gchat-sidebar] [role="listitem"][data-group-id], [data-gchat-sidebar] [role="treeitem"]');
+    if (!row || row.hasAttribute('title') || row.hasAttribute('data-tooltip')) return;
+    const name = row.getAttribute('aria-label') ||
+      row.querySelector('[role="link"]')?.getAttribute('aria-label') ||
+      row.querySelector('[jsname="ZlM1Wd"]')?.firstElementChild?.lastElementChild?.textContent.trim();
+    if (name) row.title = name;
+  }
+
   // Re-aimed after every read, which is cheap and means a sidebar that Chat has
   // rebuilt since is picked up on the next read rather than never. Records
   // dropped by `disconnect` predate the read that just ran, so none is lost.
@@ -305,6 +1977,7 @@
     stats.reads++;
     stats.slowest = Math.max(stats.slowest, lastRead - started);
 
+    refreshChatNavigation();
     aimWatchers();
 
     let hasUnread = readHasUnread();
@@ -531,26 +2204,39 @@
    * stopping condition is a clock. */
   const EXPAND_BUDGET_MS = 1500;
 
-  function focusWhenExpanded(deadline) {
+  function focusWhenExpanded(deadline, query) {
     const search = searchInput();
     if (search && isVisible(search)) {
-      search.focus();
+      focusSearchInput(search, query);
       return;
     }
     if (Date.now() < deadline) {
-      requestAnimationFrame(() => focusWhenExpanded(deadline));
+      requestAnimationFrame(() => focusWhenExpanded(deadline, query));
     }
   }
 
-  function focusSearch() {
+  function focusSearchInput(search, query) {
+    search.focus();
+    if (query) {
+      search.value = query;
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }
+
+  function focusSearch(query = '') {
+    const region = searchInput()?.closest?.('[role="search"]');
+    if (region) {
+      region.setAttribute('data-gchat-search-open', '');
+      region.addEventListener('focusin', () => region.removeAttribute('data-gchat-search-open'), { once: true });
+    }
     const search = searchInput();
     if (search && isVisible(search)) {
-      search.focus();
+      focusSearchInput(search, query);
       return true;
     }
 
     if (!expandSearch()) return false;
-    focusWhenExpanded(Date.now() + EXPAND_BUDGET_MS);
+    focusWhenExpanded(Date.now() + EXPAND_BUDGET_MS, query);
     return true;
   }
 
@@ -587,7 +2273,7 @@
     const key = String(event.key).toLowerCase();
 
     if (mod && !event.altKey && !event.shiftKey) {
-      if (key === 'f') return 'search';
+      if (key === 'f' || key === 'k') return 'search';
       if (key === '=' || key === '+') return 'zoom-in';
       if (key === '-' || key === '_') return 'zoom-out';
       if (key === '0') return 'zoom-reset';
@@ -609,7 +2295,7 @@
         if (action === 'search') {
           // Only swallow the key if there is actually a search box to focus,
           // so Chat's own find-in-page behaviour is not broken when there isn't.
-          if (focusSearch()) {
+          if (event.key.toLowerCase() === 'k' ? openConversationFinder() : focusSearch()) {
             event.preventDefault();
             event.stopPropagation();
           }
@@ -992,9 +2678,15 @@
   if (isChatPage()) {
     // Chat itself. All of it.
     installLinkPolicy(everyForeignLink);
+    window.addEventListener('gchat-home', goChatHome);
     installShortcuts();
     installImagePaste();
     installNotifications();
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', installChatLayout, { once: true });
+    } else {
+      installChatLayout();
+    }
 
     whenReady(() => {
       log('info', `chat.js attached to ${redactUrl(location.href)}`);
