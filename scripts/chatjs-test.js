@@ -21,10 +21,7 @@ const path = require('path');
 const vm = require('vm');
 
 const SCRIPTS = path.join(__dirname, '..', 'src-tauri', 'src', 'inject');
-const brand = fs.readFileSync(path.join(SCRIPTS, 'logo-chat.base64'), 'utf8').replace(/\s/g, '');
-const SCRIPT = `(() => { const CHAT_BRAND_IMAGE = 'data:image/png;base64,${brand}';
-` +
-  fs.readFileSync(path.join(SCRIPTS, 'chat.js'), 'utf8') + '\n})();';
+const SCRIPT = fs.readFileSync(path.join(SCRIPTS, 'chat.js'), 'utf8');
 
 let failures = 0;
 
@@ -49,6 +46,8 @@ function element(tagName) {
       else attributes.delete(name);
     },
     append: (...nodes) => children.push(...nodes),
+    prepend: (...nodes) => children.unshift(...nodes),
+    focus() {},
     get firstElementChild() { return children[0]; },
     get lastElementChild() { return children[children.length - 1]; },
     querySelector(selector) {
@@ -74,6 +73,7 @@ function makeDocument(dom = {}) {
 
   return {
     createElement: dom.createElement || element,
+    createTextNode: (text) => Object.assign(element('#text'), { textContent: text }),
     documentElement: dom.documentElement || {},
 
     listeners,
@@ -421,21 +421,13 @@ console.log('[2b/9] compact layout');
   originalNewChat.addEventListener('click', () => opens++);
   const body = element('body');
   body.querySelectorAll = () => [];
-  let canvas;
   const { document, observers, drainFrames } = load({
     dom: {
       header,
-      createElement: (tag) => tag === 'canvas' ? Object.assign(element(tag), { getContext: () => null }) : element(tag),
-      body,
-      createElement(tagName) {
-        const node = element(tagName);
-        if (tagName === 'canvas') {
-          canvas = node;
-          node.getContext = () => ({ drawImage() {} });
-        }
+      createElement(tag) {
+        const node = element(tag);
         return node;
       },
-      createImageBitmap: async () => ({ width: 190, height: 80, close() {} }),
       querySelector: (selector) => selector.includes('New chat') ? originalNewChat : body.querySelector(selector)
     }
   });
@@ -447,8 +439,8 @@ console.log('[2b/9] compact layout');
   check('renders one real presence dot that screen readers skip',
     dot?.getAttribute('aria-hidden') === 'true');
   const brandedControl = header.querySelector('[data-gchat-brand]');
-  check('prepares the bundled logo canvas with a readable fallback',
-    canvas?.hasAttribute('data-gchat-brand-image') && brandedControl?.textContent === 'Rocco’s Chat');
+  check('uses the generic Chat label and identifies the home action',
+    brandedControl?.textContent === 'Chat' && brandedControl.getAttribute('aria-label') === 'Google Chat home');
   status.setAttribute('aria-label', 'Your status: Do not disturb');
   const headerObserver = observers.find((observer) => observer.targets.some(({ target }) => target === header));
   headerObserver.fire();
@@ -498,6 +490,10 @@ console.log('[2c/9] conversation navigation');
   const oldQuery = sidebar.querySelector.bind(sidebar);
   const stored = new Map([['gchat.sidebarWidth', '260']]);
   const body = element('body');
+  const removeDialog = (dialog) => {
+    const index = body.children.indexOf(dialog);
+    if (index >= 0) body.children.splice(index, 1);
+  };
   body.querySelectorAll = () => sidebar.children.filter((node) => node.tagName === 'section');
   const documentElement = element('html');
   const widths = new Map();
@@ -584,11 +580,20 @@ console.log('[2c/9] conversation navigation');
     navigator: { platform: 'MacIntel' },
     dom: {
       header,
-      createElement: (tag) => tag === 'canvas' ? Object.assign(element(tag), { getContext: () => null }) : element(tag),
+      createElement(tag) {
+        const node = element(tag);
+        if (tag === 'canvas') node.getContext = () => null;
+        if (tag === 'dialog') {
+          node.showModal = () => node.setAttribute('open', '');
+          node.close = () => node.fire('close');
+          node.remove = () => removeDialog(node);
+        }
+        return node;
+      },
       body,
       documentElement,
       localStorage: { getItem: (key) => stored.get(key), setItem: (key, value) => stored.set(key, value) },
-      getComputedStyle: () => ({ display: 'flex', flexDirection: 'row', backgroundColor: 'transparent' }),
+      getComputedStyle: () => ({ display: 'flex', flexDirection: 'row', backgroundColor: 'transparent', getPropertyValue: () => '' }),
       getElementById: (id) => ({ 'unread-2': unreadSpaces, 'unread-1': unreadChats }[id] || names[id?.slice(5)] || null),
       querySelectorAll: (selector) => selector.includes('JzStRd') ? renderedSnippets : [],
       querySelector(selector) {
@@ -613,14 +618,54 @@ console.log('[2c/9] conversation navigation');
   check('supports keyboard resizing within its bounds', resize.getAttribute('aria-valuenow') === '420');
   resize.fire('dblclick');
   check('resets the sidebar width on double click', stored.get('gchat.sidebarWidth') === '224');
-  const themePicker = sidebar.querySelector('[data-gchat-theme-picker]');
-  themePicker.value = 'Cherry';
-  themePicker.fire('change');
+  const unreadFooter = sidebar.querySelector('[data-gchat-profile-unread]');
+  const unreadAction = unreadFooter.querySelector('[data-gchat-mark-read-button]');
+  check('puts the unread count and labeled action in the profile footer',
+    !unreadFooter.hidden &&
+    unreadFooter.querySelector('[data-gchat-profile-unread-label]').textContent === '4 unread' &&
+    unreadAction.getAttribute('aria-label') === 'Mark all as read' && unreadAction.title === 'Mark all as read');
+  unreadFooter.setAttribute('data-gchat-unread-fade', '');
+  unreadFooter.fire('animationend');
+  check('hides the unread controls when the fade finishes', unreadFooter.hidden);
+  unreadFooter.removeAttribute('data-gchat-unread-fade');
+  function settingsDialog() {
+    const profile = sidebar.querySelector('[data-gchat-account-button]');
+    profile.click();
+    sidebar.querySelector('[data-gchat-profile-menu]').lastElementChild.click();
+    return body.querySelector('[data-gchat-appearance]');
+  }
+  function applyThemeFromDialog(name) {
+    const dialog = settingsDialog();
+    dialog.querySelector('[data-gchat-themes]').children.find((button) => button.value === name).click();
+    dialog.lastElementChild.lastElementChild.click();
+  }
+  applyThemeFromDialog('Cherry');
   check('applies and remembers the chosen sidebar palette', sidebar.getAttribute('data-gchat-theme') === 'cherry' &&
     stored.get('gchat.sidebarTheme') === 'Cherry');
-  themePicker.value = 'Default';
-  themePicker.fire('change');
+  applyThemeFromDialog('Default');
   check('restores Google’s sidebar colors', !sidebar.hasAttribute('data-gchat-theme'));
+  const cancel = settingsDialog();
+  cancel.querySelector('[data-gchat-themes]').children.find((button) => button.value === 'Midnight').click();
+  cancel.lastElementChild.children[1].click();
+  check('cancelling settings keeps the saved palette', stored.get('gchat.sidebarTheme') === 'Default');
+  const cats = settingsDialog();
+  cats.querySelector('[data-gchat-settings-tabs]').children[1].click();
+  const catPane = cats.children[1].lastElementChild.children[1];
+  const catToggle = catPane.children[1].lastElementChild;
+  check('shows a Home setting for Daily Cat', !catPane.hidden && catToggle.checked);
+  catToggle.checked = false;
+  cats.lastElementChild.lastElementChild.click();
+  check('remembers when Daily Cat is disabled', stored.get('gchat.dailyCat') === 'false');
+  function toggleCompact() {
+    const dialog = settingsDialog();
+    dialog.querySelector('[data-gchat-settings-tabs]').lastElementChild.click();
+    const sidebarPane = dialog.querySelector('[data-gchat-settings-pane]').hidden;
+    if (!sidebarPane) throw new Error('Sidebar panel did not replace Appearance');
+    const panels = dialog.children[1].lastElementChild;
+    const compact = panels.lastElementChild.children[1].lastElementChild;
+    compact.checked = !compact.checked;
+    dialog.lastElementChild.lastElementChild.click();
+  }
   const [find, shortcutRow] = toolbar.children;
   const [home, mentions, starred, drafts] = shortcutRow.children;
   mentions.click();
@@ -654,12 +699,25 @@ console.log('[2c/9] conversation navigation');
   check('keeps the integration buttons immediately after New chat with no duplicate sidebar row',
     actions.children.indexOf(tools) === actions.children.indexOf(actions.querySelector('[data-gchat-new-chat]')) + 1 &&
     !toolbar.children.includes(tools));
-  const mode = sidebar.querySelector('[data-gchat-mode]');
   check('shows Drive and Gemini together with accessible icon labels', !tools.hidden &&
     tools.children.map((button) => button.getAttribute('aria-label')).join(',') === 'Google Drive,Gemini' &&
     extrasSection.hasAttribute('data-gchat-tool-section'));
   tools.children.forEach((button) => button.click());
   check('both app shortcuts activate their native controls', appClicks.join(',') === 'Google Drive,Ask Gemini');
+  appLinks[0].setAttribute('aria-label', 'Google Drive, 3 unread messages');
+  appLinks[1].setAttribute('data-unread-count', '12');
+  toggleCompact();
+  toggleCompact();
+  check('shows a numeric unread badge for each native integration count',
+    tools.children[0].firstElementChild.textContent === '3' &&
+    tools.children[1].firstElementChild.textContent === '12' &&
+    tools.children[0].getAttribute('aria-label') === 'Google Drive, 3 unread');
+  appLinks[0].setAttribute('aria-label', 'Google Drive');
+  appLinks[1].setAttribute('data-unread-count', '0');
+  toggleCompact();
+  toggleCompact();
+  check('clears integration badges when their native counts clear',
+    tools.children.every((button) => button.firstElementChild.hidden));
   const preview = sidebarLink.querySelector('[data-gchat-preview]');
   const unrelatedPreview = unrelatedLink.querySelector('[data-gchat-preview]');
   check('matches rendered previews by conversation ID and shows timestamps',
@@ -676,16 +734,30 @@ console.log('[2c/9] conversation navigation');
   secondSnippet.closest = () => unrelatedItem;
   unrelatedItem.closest = () => secondList;
   renderedSnippets.push(secondSnippet);
-  mode.click();
-  mode.click();
+  toggleCompact();
+  toggleCompact();
   check('shows a second list’s preview after leaving compact mode',
     unrelatedPreview.children[0].textContent === secondSnippet.textContent &&
     unrelatedItem.hasAttribute('data-gchat-row-preview'));
+  const newestTimestamp = String(Number(timestamp) + 10_000);
+  homeItem.setAttribute('data-display-timestamp', newestTimestamp + '000');
+  sidebarItem.setAttribute('data-display-timestamp', newestTimestamp);
+  homeSnippet.textContent = 'Newest outgoing preview';
+  toggleCompact();
+  toggleCompact();
+  check('matches a newer outgoing message across timestamp units',
+    preview.children[0].textContent === homeSnippet.textContent);
+  homeItem.setAttribute('data-display-timestamp', timestamp);
+  homeSnippet.textContent = 'Older incoming preview';
+  toggleCompact();
+  toggleCompact();
+  check('prevents older rendered messages from replacing the newest preview',
+    preview.children[0].textContent === 'Newest outgoing preview');
+  sidebarItem.setAttribute('data-display-timestamp', String(Number(newestTimestamp) + 1));
   showAll.textContent = 'Show fewer';
-  sidebarItem.setAttribute('data-display-timestamp', String(Number(timestamp) + 1));
-  mode.click();
+  toggleCompact();
   check('offers compact rows without hiding either list',
-    sidebar.hasAttribute('data-gchat-compact') && mode.getAttribute('aria-pressed') === 'true');
+    sidebar.hasAttribute('data-gchat-compact') && stored.get('gchat.sidebarCompact') === 'true');
   check('gives the expanded native Spaces list its own scroll region',
     chatSections[1].section.hasAttribute('data-gchat-list-full') &&
     !chatSections[0].section.hasAttribute('data-gchat-list-full'));
@@ -694,32 +766,30 @@ console.log('[2c/9] conversation navigation');
   check('removes stale previews and keeps their contents out of IPC',
     preview?.children[0].textContent === '' && !JSON.stringify(calls).includes('Fixture preview text'));
   showAll.textContent = 'Show all';
-  mode.click();
+  toggleCompact();
   check('collapsing Show all clears its full-list offset and scroll region',
     !spacesPanel.hasAttribute('data-gchat-list-panel') &&
     !chatSections[1].section.hasAttribute('data-gchat-list-full'));
   for (const name of ['System', 'Light', 'Dark', 'Midnight']) {
-    themePicker.value = name;
-    themePicker.fire('change');
+    applyThemeFromDialog(name);
     check(name + ' appearance applies to both navigation and supported shell surfaces',
       sidebar.getAttribute('data-gchat-theme') === name.toLowerCase() &&
       documentElement.getAttribute('data-gchat-shell') === name.toLowerCase());
   }
-  const oldAppearance = sidebar.querySelector('[data-gchat-appearance-button]');
-  for (const [control, parent] of [[toolbar, sidebar], [mode, sidebar], [themePicker, sidebar],
-    [oldAppearance, sidebar], [sidebar.querySelector('[data-gchat-account-button]'), sidebar], [tools, actions]]) {
+  const oldProfile = sidebar.querySelector('[data-gchat-profile-footer]');
+  for (const [control, parent] of [[toolbar, sidebar], [oldProfile, sidebar], [tools, actions]]) {
     control.remove = () => {
       const index = parent.children.indexOf(control);
       if (index >= 0) parent.children.splice(index, 1);
     };
   }
+  const restart = settingsDialog();
   toolbar.remove();
-  mode.click();
-  check('rebuilding navigation replaces the old tool group and appearance controls',
-    !actions.children.includes(tools) && !sidebar.children.includes(oldAppearance) &&
+  restart.lastElementChild.lastElementChild.click();
+  check('rebuilding navigation replaces the old tool group and profile footer',
+    !actions.children.includes(tools) && !sidebar.children.includes(oldProfile) &&
     actions.children.filter((child) => child.hasAttribute('data-gchat-tools')).length === 1 &&
-    sidebar.children.filter((child) => child.hasAttribute('data-gchat-theme-picker')).length === 1);
-
+    sidebar.children.filter((child) => child.hasAttribute('data-gchat-profile-footer')).length === 1);
 
 
 }

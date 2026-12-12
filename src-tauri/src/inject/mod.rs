@@ -2,13 +2,7 @@
 ///
 /// `include_str!` also registers a cargo rebuild dependency, so editing
 /// `chat.js` is picked up by `tauri dev`.
-pub const SCRIPT: &str = concat!(
-    "(() => { const CHAT_BRAND_IMAGE = `data:image/png;base64,",
-    include_str!("logo-chat.base64"),
-    "`.replace(/\\s/g, '');\n",
-    include_str!("chat.js"),
-    "\n})();",
-);
+pub const SCRIPT: &str = include_str!("chat.js");
 
 #[cfg(test)]
 mod tests {

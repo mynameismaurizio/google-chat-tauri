@@ -9,6 +9,8 @@ dist/
 # Rust / Tauri
 /src-tauri/target/
 /src-tauri/gen/
+*.app/
+*.dmg
 
 # generated app icons (regenerate with: pnpm tauri icon)
 /src-tauri/icons/source-1024.png

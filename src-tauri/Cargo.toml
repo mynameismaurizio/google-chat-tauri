@@ -62,6 +62,9 @@ tauri-plugin-autostart = "2.5"
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tauri-plugin-notification = "2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-notification-sys = "0.6.15"
+
 # Linux goes direct to notify-rust instead, because the plugin exposes no way to
 # learn that a notification was clicked -- its action/listener API is documented
 # as mobile-only. Talking to the freedesktop daemon ourselves gets that back.

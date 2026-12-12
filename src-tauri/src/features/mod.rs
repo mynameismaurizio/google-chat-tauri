@@ -5,6 +5,7 @@ pub mod autostart;
 pub mod badge;
 pub mod close_to_tray;
 pub mod connectivity;
+pub mod daily_cat;
 pub mod diagnostics;
 pub mod downloads;
 pub mod external_links;

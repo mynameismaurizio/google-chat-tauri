@@ -219,6 +219,56 @@ fn untick_when_it_lapses(app: &AppHandle, epoch: u64) {
     });
 }
 
+pub fn is_google_meet(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("meet.google.com")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+pub fn open_meet(app: AppHandle, url: url::Url, prefer_app: bool) {
+    #[cfg(target_os = "macos")]
+    if prefer_app {
+        // Use the registered Google Meet Chrome shim. Launch Services reports
+        // a failure if it is missing, so the same link still reaches a browser.
+        tauri::async_runtime::spawn_blocking(move || {
+            const MEET_APP_ID: &str = "com.google.Chrome.app.kjgfgldnnfoeklkmfkjfagphfepbbdan";
+            let opened = std::process::Command::new("/usr/bin/open")
+                .args(["-b", MEET_APP_ID, url.as_str()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+            if !opened {
+                open_in_browser(&app, url.as_str());
+            }
+        });
+        return;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = prefer_app;
+    open_in_browser(&app, url.as_str());
+}
+
+#[cfg(test)]
+mod meet_tests {
+    use super::is_google_meet;
+
+    #[test]
+    fn only_the_https_meet_origin_can_use_the_app_launcher() {
+        for (url, expected) in [
+            ("https://meet.google.com/abc-defg-hij", true),
+            ("https://meet.google.com.evil.example/abc-defg-hij", false),
+            ("https://meet.google.com:444/abc-defg-hij", false),
+            ("https://person@meet.google.com/abc-defg-hij", false),
+            ("http://meet.google.com/abc-defg-hij", false),
+        ] {
+            assert_eq!(is_google_meet(&url::Url::parse(url).unwrap()), expected);
+        }
+    }
+}
+
 pub fn open_in_browser(app: &AppHandle, url: &str) {
     log::info!(
         "opening externally: {}",

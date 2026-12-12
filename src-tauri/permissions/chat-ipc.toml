@@ -17,4 +17,5 @@ commands.allow = [
   "open_external_url",
   "show_notification",
   "menu_action",
+  "daily_cat_photo",
 ]

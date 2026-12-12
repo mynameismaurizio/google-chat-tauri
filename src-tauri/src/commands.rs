@@ -34,8 +34,19 @@ pub fn handle(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
         open_external_url,
         show_notification,
         menu_action,
+        daily_cat_photo,
     ];
     dispatch(invoke)
+}
+
+/// Supplies only the fixed public photos used by the Home slideshow.
+#[tauri::command]
+pub async fn daily_cat_photo(index: usize) -> Result<tauri::ipc::Response, &'static str> {
+    let bytes =
+        tauri::async_runtime::spawn_blocking(move || crate::features::daily_cat::load(index))
+            .await
+            .map_err(|_| "Photo unavailable")??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// How much of a page-supplied message reaches the log.
@@ -92,11 +103,20 @@ pub fn set_unread_count(app: AppHandle, count: i64, has_unread: bool) {
 }
 
 #[tauri::command]
-pub fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+pub fn open_external_url(
+    app: AppHandle,
+    url: String,
+    prefer_meet_app: Option<bool>,
+) -> Result<(), String> {
     let parsed = url::Url::parse(&url).map_err(|e| e.to_string())?;
 
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(format!("refusing non-http(s) scheme: {}", parsed.scheme()));
+    }
+
+    if crate::features::external_links::is_google_meet(&parsed) {
+        crate::features::external_links::open_meet(app, parsed, prefer_meet_app.unwrap_or(false));
+        return Ok(());
     }
 
     let Some(window) = app.get_webview_window(MAIN) else {

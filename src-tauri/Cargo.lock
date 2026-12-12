@@ -1588,6 +1588,7 @@ dependencies = [
  "dirs 7.0.0",
  "libloading",
  "log",
+ "mac-notification-sys",
  "notify-rust",
  "percent-encoding",
  "semver",

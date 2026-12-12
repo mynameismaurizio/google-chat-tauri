@@ -19,8 +19,8 @@
 //! Clicking is where the platforms diverge. On Linux we get a real activation
 //! callback and emit [`ACTIVATED_EVENT`]; `chat.js` then dispatches a synthetic
 //! `click` on the original `Notification` object, so Google's own handler runs
-//! and opens the conversation -- more than the electron original did, which only
-//! raised the window. macOS and Windows have no equivalent hook here.
+//! and opens the conversation. macOS also reports activation through its
+//! native notification delegate. Windows uses the plugin display path.
 
 use tauri::{AppHandle, Emitter};
 
@@ -40,7 +40,10 @@ pub fn show(app: &AppHandle, id: u32, title: &str, body: Option<&str>) {
     #[cfg(target_os = "linux")]
     show_linux(app, id, title, body);
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    show_macos(app, id, title, body);
+
+    #[cfg(target_os = "windows")]
     show_via_plugin(app, title, body);
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
@@ -334,7 +337,53 @@ fn actions_enabled() -> bool {
     )
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "macos")]
+fn show_macos(app: &AppHandle, id: u32, title: &str, body: Option<&str>) {
+    use mac_notification_sys::{
+        Notification, NotificationResponse, send_notification, set_application,
+    };
+    use std::sync::Once;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static APPLICATION: Once = Once::new();
+
+    static WAITERS: AtomicUsize = AtomicUsize::new(0);
+    let watch = id != 0
+        && WAITERS
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < 32).then_some(count + 1)
+            })
+            .is_ok();
+    let app = app.clone();
+    let title = title.to_owned();
+    let body = body.unwrap_or_default().to_owned();
+    let result = std::thread::Builder::new()
+        .name("macos-chat-notification".into())
+        .spawn(move || {
+            APPLICATION.call_once(|| {
+                // The notification plugin may already have set this same bundle.
+                let _ = set_application(&app.config().identifier);
+            });
+            let mut options = Notification::new();
+            if watch {
+                options.wait_for_click(true);
+            }
+            let response = send_notification(&title, None, &body, Some(&options));
+            if watch {
+                WAITERS.fetch_sub(1, Ordering::AcqRel);
+            }
+            match response {
+                Ok(NotificationResponse::Click) if watch => activated(&app, id),
+                Err(_) => log::error!("notification: failed to show macOS notification"),
+                _ => {}
+            }
+        });
+    if result.is_err() && watch {
+        WAITERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn show_via_plugin(app: &AppHandle, title: &str, body: Option<&str>) {
     use tauri_plugin_notification::NotificationExt;
 
