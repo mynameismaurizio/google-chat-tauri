@@ -16,10 +16,8 @@ const MAX_RESCUES: u32 = 2;
 /// build, where a panic that has already corrupted this state is exactly what
 /// you want to see rather than to carry on from.
 ///
-/// Two places do recover instead, both for reasons that do not apply here: the
-/// `HOME`-swapping guard in `redact`'s tests, so that one failing test does not
-/// take the rest of the file down with it; and the notification queue, where
-/// dropping one notification is not worth ending the process over.
+/// The notification queue recovers separately because dropping one
+/// notification is preferable to ending the process.
 #[derive(Default)]
 pub struct AppState {
     inner: Mutex<Inner>,
@@ -28,6 +26,7 @@ pub struct AppState {
 #[derive(Default)]
 struct Inner {
     unread: i64,
+    first_name: Option<String>,
     /// From the favicon, which is the only signal that survives the window
     /// being hidden. May be true while `unread` is 0.
     has_unread: bool,
@@ -52,6 +51,28 @@ struct Inner {
 impl AppState {
     pub fn unread(&self) -> i64 {
         self.inner.lock().unwrap().unread
+    }
+
+    pub fn set_first_name(&self, name: Option<String>) -> bool {
+        let mut state = self.inner.lock().unwrap();
+        if state.first_name == name {
+            return false;
+        }
+        state.first_name = name;
+        true
+    }
+
+    pub fn window_title(&self, app_name: &str) -> String {
+        let state = self.inner.lock().unwrap();
+        let mut title = match &state.first_name {
+            Some(name) => format!("{name}’s {app_name}"),
+            None => app_name.to_owned(),
+        };
+        if state.unread > 0 {
+            use std::fmt::Write as _;
+            let _ = write!(title, " ({})", state.unread);
+        }
+        title
     }
 
     pub fn has_unread(&self) -> bool {
@@ -139,6 +160,23 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn personalized_window_titles_preserve_unread_counts() {
+        let state = super::AppState::default();
+        assert_eq!(state.window_title("Swag GChat Client"), "Swag GChat Client");
+        state.set_first_name(Some("Alex".into()));
+        state.set_unread(4, true);
+        assert_eq!(
+            state.window_title("Swag GChat Client"),
+            "Alex’s Swag GChat Client (4)"
+        );
+        state.set_first_name(None);
+        assert_eq!(
+            state.window_title("Swag GChat Client"),
+            "Swag GChat Client (4)"
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -1582,37 +1582,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "google-chat-tauri"
-version = "1.7.0"
-dependencies = [
- "dirs 7.0.0",
- "libloading",
- "log",
- "mac-notification-sys",
- "notify-rust",
- "percent-encoding",
- "semver",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-dialog",
- "tauri-plugin-log",
- "tauri-plugin-notification",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tauri-plugin-window-state",
- "tray-icon",
- "ureq",
- "url",
- "webkit2gtk",
- "webview2-com",
- "windows-registry",
-]
-
-[[package]]
 name = "gtk"
 version = "0.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3871,6 +3840,38 @@ name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+
+[[package]]
+name = "swag-gchat-client"
+version = "1.7.0"
+dependencies = [
+ "dirs 7.0.0",
+ "libloading",
+ "log",
+ "mac-notification-sys",
+ "notify-rust",
+ "percent-encoding",
+ "semver",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-dialog",
+ "tauri-plugin-log",
+ "tauri-plugin-notification",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-window-state",
+ "tray-icon",
+ "unicode-ident",
+ "ureq",
+ "url",
+ "webkit2gtk",
+ "webview2-com",
+ "windows-registry",
+]
 
 [[package]]
 name = "swift-rs"

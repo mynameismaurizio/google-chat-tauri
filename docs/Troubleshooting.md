@@ -22,7 +22,7 @@ If that fixes it, make it permanent. The `.deb` installs its launcher to `/usr/s
 overwrites, so copy it somewhere that belongs to you first and edit the copy:
 
 ```bash
-cp /usr/share/applications/'Google Chat.desktop' ~/.local/share/applications/
+cp /usr/share/applications/'Swag GChat Client.desktop' ~/.local/share/applications/
 ```
 
 Then put `env WEBKIT_DISABLE_DMABUF_RENDERER=1` at the front of that copy's `Exec=` line.
@@ -37,7 +37,7 @@ take it.
 4. Click **Open Anyway**, and confirm with your password or Touch ID.
 
 Every launch after that is normal. From a terminal,
-`xattr -d com.apple.quarantine "/Applications/Google Chat.app"` does the same thing.
+`xattr -d com.apple.quarantine "/Applications/Swag GChat Client.app"` does the same thing.
 
 **Notifications do not appear.** They come from your desktop's own notification service, so check Chat's in-app
 notification settings first (**⚙ Settings → Notifications**), then your desktop's Do Not Disturb.
@@ -95,5 +95,5 @@ which is long enough to get through the flow. It switches itself back off, and y
 signed in.
 
 **Signed out unexpectedly, or sign-in loops.** Quit from the tray, remove
-`~/.local/share/com.ankurk91.google-chat-tauri`, and start again. That clears the app's stored session without touching
+`~/.local/share/io.github.mynameismaurizio.swag-gchat-client`, and start again. That clears the app's stored session without touching
 your browser.

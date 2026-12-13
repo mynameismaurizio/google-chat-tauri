@@ -74,7 +74,7 @@
         if (command === 'show_notification') {
           console.error('[gchat] could not send a desktop notification');
         } else {
-          console.error(`[gchat] invoke(${command}) failed:`, err);
+          console.error(`[gchat] invoke(${command}) failed`);
         }
       }
       throw err;
@@ -83,40 +83,7 @@
 
   const ignore = () => {};
 
-  const log = (level, message) =>
-    invoke('page_log', { level, message: String(message) }).catch(ignore);
-
-  /* A URL with nothing identifying left in it.
-   *
-   * Every URL on this page is one someone is looking at: the fragment names the
-   * conversation they have open (`#chat/dm/...`), the query on an attachment
-   * link carries a bearer token, and a link they clicked can be anything at
-   * all. The origin and the path shape are what a bug report needs -- they say
-   * which branch ran -- so keep those and drop the rest. Logs are written to be
-   * attached to a public issue; see `redact.rs` for the Rust half of this. */
-  function redactUrl(value) {
-    if (!value) return '<no url>';
-    let url;
-    try {
-      url = new URL(String(value), location.href);
-    } catch (err) {
-      // Not a URL at all: whatever it is came from the page, so do not print it.
-      return '<unparseable url>';
-    }
-
-    let out = url.origin && url.origin !== 'null' ? url.origin : `${url.protocol}//`;
-    // The path is dropped, not kept. Every URL this file logs came from the
-    // page, so the path is content. This includes links someone clicked and
-    // the address the window is on. A real log read `link intercepted:` followed by an employer,
-    // a private repository and a pull request number. Chat's own paths are no
-    // safer: `/room/<id>` names a conversation as plainly as the fragment
-    // does. `redact::foreign_url` in Rust is this same rule; `redact::url`,
-    // which keeps the path, is only for URLs the app itself built.
-    if (url.pathname && url.pathname !== '/') out += '/<path>';
-    if (url.search) out += `?<${url.searchParams ? [...url.searchParams].length : 1} params>`;
-    if (url.hash) out += '#<fragment>';
-    return out;
-  }
+  const logEvent = (event) => invoke('page_log', { event }).catch(ignore);
 
   // Ordering against Tauri's own init scripts is not guaranteed, so wait for
   // the IPC internals rather than assuming they are already there.
@@ -199,7 +166,10 @@
       brand.type = 'button';
       brand.setAttribute('data-gchat-brand', '');
       brand.setAttribute('aria-label', 'Google Chat home');
-      brand.textContent = 'Chat';
+      const brandLabel = document.createElement('span');
+      brandLabel.setAttribute('data-gchat-brand-label', '');
+      brandLabel.textContent = 'Chat';
+      brand.append(brandLabel);
       addUiIcon(brand, 'chat');
       brand.addEventListener('click', goChatHome);
       const compose = document.createElement('button');
@@ -211,12 +181,22 @@
       compose.addEventListener('click', () => findNewChatControl()?.click());
       group.append(brand, compose);
       header.prepend(group);
-      headerActions = { header, group, compose };
-
+      headerActions = { header, group, brandLabel, compose };
     }
 
     const brands = [...header.querySelectorAll(CHAT_BRAND_LINK)];
-    const { group } = headerActions;
+    const { group, brandLabel } = headerActions;
+    const firstName = profileFirstName(header.querySelector(GOOGLE_PROFILE));
+    const label = firstName ? firstName + '’s Chat' : 'Chat';
+    if (brandLabel.textContent !== label) brandLabel.textContent = label;
+    if (firstName !== reportedFirstName) {
+      reportedFirstName = firstName;
+      whenReady(() => {
+        if (reportedFirstName === firstName && isChatPage()) {
+          invoke('set_first_name', { name: firstName }).catch(ignore);
+        }
+      });
+    }
     // Google's logo slot can be hidden even while the header is visible.
     // The sidebar owns our controls and survives changes to that slot.
     if (conversationToolbar) mountBrandActions(group, conversationToolbar.toolbar);
@@ -744,6 +724,13 @@
 
     [data-gchat-original-logo] {
       display: none !important;
+    }
+
+    [data-gchat-brand-label] {
+      min-inline-size: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     [data-gchat-brand] > [data-gchat-icon] { width:20px; height:20px; color:var(--rail-accent,AccentColor); }
@@ -1335,7 +1322,6 @@
   const MIN_GAP_MS = 1000; // and never more than once a second
   const RESCAN_MS = 15000; // the safety net, for whatever the watchers miss
   const MISMATCH_MS = 30000; // see `updateUnread`
-  const STATS_MS = 60 * 60 * 1000;
 
   const CONTENT = { childList: true, subtree: true, characterData: true };
 
@@ -2268,6 +2254,14 @@
   }
 
   const GOOGLE_PROFILE = '[aria-label^="Google Account:" i], [aria-label^="Account Google:" i]';
+  let reportedFirstName = null;
+
+  function profileFirstName(identity) {
+    const label = identity?.getAttribute('aria-label') || '';
+    const candidate = label.slice(label.indexOf(':') + 1).trim().split(/[\s(]/u, 1)[0];
+    return /^\p{L}[\p{L}\p{M}'’-]*$/u.test(candidate) && [...candidate].length <= 32 ? candidate : null;
+  }
+
   const PROFILE_STATUS_NAMES = { active: 'Active', busy: 'Do not disturb', away: 'Away', offline: 'Offline' };
 
   function updateProfilePresence(state, footer = conversationToolbar?.profile) {
@@ -2307,7 +2301,7 @@
     avatar.setAttribute('data-gchat-profile-avatar', '');
     avatar.setAttribute('aria-hidden', 'true');
     const identity = headerActions?.header.querySelector(GOOGLE_PROFILE);
-    const firstName = identity?.getAttribute('aria-label')?.match(/:\s*([^\s(]+)/)?.[1] || '';
+    const firstName = profileFirstName(identity);
     if (firstName) avatar.textContent = [...firstName][0];
     else addUiIcon(avatar, 'account');
     const photo = [...(identity?.querySelectorAll('img') || [])].at(-1)?.currentSrc;
@@ -3367,16 +3361,9 @@
   let lastHasUnread = null;
   let mismatchSince = 0; // 0 when the signals agree, Infinity once reported
 
-  // How long a read takes on a page that has been open for hours, which is the
-  // number that says whether any of this is worth its complexity.
-  let stats = { since: Date.now(), reads: 0, slowest: 0 };
-
   function updateUnread() {
-    const started = Date.now();
     const count = readUnreadCount();
     lastRead = Date.now();
-    stats.reads++;
-    stats.slowest = Math.max(stats.slowest, lastRead - started);
 
     refreshChatNavigation();
     aimWatchers();
@@ -3405,7 +3392,7 @@
       if (mismatchSince === 0) {
         mismatchSince = lastRead;
       } else if (mismatchSince !== Infinity && lastRead - mismatchSince >= MISMATCH_MS) {
-        log('warn', `unread: favicon shows unread but the sidebar count read 0 (${sections.length} section(s) matched)`);
+        logEvent('unread-counter-unavailable');
         mismatchSince = Infinity;
       }
     } else if (mismatchSince !== Infinity) {
@@ -3422,13 +3409,6 @@
   function rescan() {
     updateUnread();
     syncDailyCat();
-
-    const now = Date.now();
-    if (now - stats.since < STATS_MS) return;
-    const nodes = document.getElementsByTagName ? document.getElementsByTagName('*').length : -1;
-    log('info', `unread: ${stats.reads} reads in ${Math.round((now - stats.since) / 60000)} min, ` +
-      `slowest ${stats.slowest} ms, page has ${nodes} elements`);
-    stats = { since: now, reads: 0, slowest: 0 };
   }
 
   function watchUnread() {
@@ -3516,7 +3496,6 @@
   function installLinkPolicy(needsHandOff) {
     const nativeOpen = window.open;
     window.open = function (url) {
-      if (isChatPage()) log('info', `window.open intercepted: ${redactUrl(url)}`);
       handOff(url);
       // Returning null makes some Google flows throw; hand back an inert stub.
       return {
@@ -3544,7 +3523,6 @@
 
         event.preventDefault();
         event.stopPropagation();
-        if (isChatPage()) log('info', `link intercepted: ${redactUrl(anchor.href)}`);
         // Rust decides whether this opens in the system browser or navigates
         // the main window -- one source of truth for the allow-list.
         handOff(anchor.href);
@@ -3770,12 +3748,12 @@
           bubbles: true,
           cancelable: true
         });
-        const handled = !at.dispatchEvent(replay);
-        log('debug', `image paste: replayed ${type}, ${blob.size} bytes, handled=${handled}`);
+        at.dispatchEvent(replay);
+        logEvent('clipboard-image-replayed');
         return;
       }
-    } catch (err) {
-      log('warn', `image paste: clipboard unreadable: ${err.name}`);
+    } catch {
+      logEvent('clipboard-read-failed');
     }
   }
 
@@ -4066,7 +4044,7 @@
     // to that -- and it is worth sending anyway: if the fingerprint ever
     // matched something that was not an error page, the bridge would be open
     // and this line would be the only warning that it had.
-    log('warn', `load failed, showing the offline page: ${reason}`);
+    logEvent('offline-page-shown');
 
     document.body.innerHTML =
       `<style>${ERROR_PAGE_CSS}</style>` +
@@ -4180,7 +4158,7 @@
     }
 
     whenReady(() => {
-      log('info', `chat.js attached to ${redactUrl(location.href)}`);
+      logEvent('chat-ready');
       listenForActivation();
       watchUnread();
     });

@@ -18,10 +18,7 @@ use crate::state::AppState;
 /// Gmail and Chat-in-Gmail share an origin.
 pub fn handle(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
     let webview = invoke.message.webview();
-    let on_chat = webview
-        .url()
-        .is_ok_and(|url| crate::urls::is_chat_page(&url));
-    if webview.label() != MAIN || !on_chat {
+    if !is_chat_caller(webview.label(), webview.url().ok().as_ref()) {
         invoke
             .resolver
             .reject("App commands are only available on Google Chat");
@@ -31,6 +28,7 @@ pub fn handle(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
     let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         page_log,
         set_unread_count,
+        set_first_name,
         open_external_url,
         show_notification,
         menu_action,
@@ -49,54 +47,46 @@ pub async fn daily_cat_photo(index: usize) -> Result<tauri::ipc::Response, &'sta
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-/// How much of a page-supplied message reaches the log.
-const MAX_PAGE_LOG: usize = 500;
-
-/// A page-supplied message, reduced to something that can only occupy one line.
-///
-/// Truncated because it is remote-controlled text, and stripped of anything a
-/// reader could break a line on because a newline here is a *forged log entry*.
-/// These files are written to be attached to a public issue, so a page that can
-/// send `"x\n2026-09-09 12:00:00 [INFO] reset: app data wiped"` can put a line
-/// into a bug report that this app never wrote, and nothing downstream would
-/// show it apart from the ones that are real.
-///
-/// Replaced with a space rather than dropped: the words stay apart, so a
-/// forgery attempt is still legible as the one mangled line it now is.
-fn one_line(message: &str) -> String {
-    message
-        .chars()
-        .take(MAX_PAGE_LOG)
-        .map(|c| {
-            // C0 and C1 controls, plus the two Unicode separators that are not
-            // controls but that some viewers still break a line on.
-            if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect()
+fn is_chat_caller(label: &str, page: Option<&url::Url>) -> bool {
+    label == MAIN && page.is_some_and(crate::urls::is_chat_page)
 }
 
 #[tauri::command]
-pub fn page_log(level: String, message: String) {
-    let msg = one_line(&message);
-    // The page is remote; log at its requested level but never above info.
-    // `debug` is honoured too, so the page can leave diagnostics that a release
-    // build -- which logs at info -- drops on the floor.
-    match level.as_str() {
-        "error" => log::error!("page: {msg}"),
-        "warn" => log::warn!("page: {msg}"),
-        "debug" => log::debug!("page: {msg}"),
-        _ => log::info!("page: {msg}"),
+pub fn page_log(event: String) -> Result<(), &'static str> {
+    match event.as_str() {
+        "chat-ready" => log::info!("page: Chat ready"),
+        "unread-counter-unavailable" => log::warn!("page: unread counter unavailable"),
+        "clipboard-image-replayed" => log::debug!("page: clipboard image replayed"),
+        "clipboard-read-failed" => log::warn!("page: clipboard read failed"),
+        "offline-page-shown" => log::warn!("page: offline page shown"),
+        _ => return Err("unknown page event"),
+    }
+    Ok(())
+}
+
+fn accepted_first_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(char::is_alphabetic)
+        && name.chars().count() <= 32
+        && chars.all(|c| {
+            matches!(c, '\'' | '’' | '-')
+                || (unicode_ident::is_xid_continue(c) && !c.is_numeric() && c != '_')
+        })
+}
+
+#[tauri::command]
+pub fn set_first_name(app: AppHandle, name: Option<String>) {
+    let name = name.filter(|name| accepted_first_name(name));
+    if app.state::<AppState>().set_first_name(name)
+        && let Some(window) = app.get_webview_window(MAIN)
+    {
+        crate::features::window::refresh_title(&window);
     }
 }
 
 #[tauri::command]
 pub fn set_unread_count(app: AppHandle, count: i64, has_unread: bool) {
     let count = count.clamp(0, 9999);
-    log::debug!("unread: count={count} has_unread={has_unread}");
     if app.state::<AppState>().set_unread(count, has_unread) {
         crate::features::badge::apply(&app);
     }
@@ -111,7 +101,7 @@ pub fn open_external_url(
     let parsed = url::Url::parse(&url).map_err(|e| e.to_string())?;
 
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(format!("refusing non-http(s) scheme: {}", parsed.scheme()));
+        return Err("refusing non-http(s) link".into());
     }
 
     if crate::features::external_links::is_google_meet(&parsed) {
@@ -122,8 +112,6 @@ pub fn open_external_url(
     let Some(window) = app.get_webview_window(MAIN) else {
         return Err("main window is gone".into());
     };
-
-    log::debug!("link request: {}", crate::redact::foreign_url(&parsed));
 
     // Preferences > Open Every Link in This Window suspends the allow-list for
     // five minutes, so an external identity provider can finish a sign-in here
@@ -188,7 +176,7 @@ pub fn menu_action(app: AppHandle, action: String) -> Result<(), String> {
     ];
 
     if !ALLOWED.contains(&action.as_str()) {
-        return Err(format!("action not allowed from the page: {action}"));
+        return Err("action not allowed from the page".into());
     }
 
     crate::features::app_menu::handle(&app, &action);
@@ -200,41 +188,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_page_cannot_forge_a_second_log_line() {
-        // The reason this function exists. These files are attached to public
-        // issues, and a line the app never wrote must not be able to reach one.
-        let forged = one_line("harmless\n2026-09-09 12:00:00 [INFO] reset: app data wiped");
-
-        assert!(!forged.contains('\n'));
-        assert_eq!(
-            forged,
-            "harmless 2026-09-09 12:00:00 [INFO] reset: app data wiped"
-        );
-    }
-
-    #[test]
-    fn every_way_of_starting_a_line_is_closed() {
-        // The last two are not control characters -- `is_control` is false for
-        // both -- and are handled by name for exactly that reason.
-        for c in [
-            '\n', '\r', '\u{0b}', '\u{0c}', '\u{85}', '\u{2028}', '\u{2029}',
+    fn only_the_main_chat_page_can_call_native_commands() {
+        for (page, allowed) in [
+            ("https://chat.google.com/u/0/app/home", true),
+            ("https://mail.google.com/chat/u/0/", true),
+            ("https://mail.google.com/mail/u/0/", false),
+            ("https://mail.google.com/chatty", false),
+            ("https://accounts.google.com/", false),
+            ("https://chat.google.com.example.org/", false),
+            ("http://chat.google.com/", false),
+            ("https://chat.google.com:444/", false),
+            ("https://user:pass@chat.google.com/", false),
         ] {
-            assert_eq!(one_line(&format!("a{c}b")), "a b", "{c:?} survived");
+            let url = url::Url::parse(page).unwrap();
+            assert_eq!(is_chat_caller(MAIN, Some(&url)), allowed);
+            assert!(!is_chat_caller("sign-in", Some(&url)));
         }
+        assert!(!is_chat_caller(MAIN, None));
     }
 
     #[test]
-    fn ordinary_text_is_left_alone() {
-        let line = "link intercepted: https://example.com/<path>?<2 params>";
-        assert_eq!(one_line(line), line);
-        // Non-ASCII is not a control character.
-        assert_eq!(one_line("zoom → 1.3"), "zoom → 1.3");
+    fn first_names_cannot_include_emails_controls_or_arbitrary_titles() {
+        for name in ["Alex", "Élodie", "Jose\u{0301}", "O’Neil", "निधि", "小明"] {
+            assert!(accepted_first_name(name));
+        }
+        for name in [
+            "",
+            "Alex Smith",
+            "alex@example.test",
+            "Alex2",
+            "Alex\n",
+            "Alex\u{202e}",
+        ] {
+            assert!(!accepted_first_name(name));
+        }
+        assert!(!accepted_first_name(&"a".repeat(33)));
     }
 
     #[test]
-    fn the_cap_counts_characters_not_bytes() {
-        // Cutting by bytes would panic on a multibyte boundary.
-        let long = "→".repeat(MAX_PAGE_LOG * 2);
-        assert_eq!(one_line(&long).chars().count(), MAX_PAGE_LOG);
+    fn page_diagnostics_accept_event_names_only() {
+        assert!(page_log("chat-ready".into()).is_ok());
+        assert!(page_log("chat-ready: private.example".into()).is_err());
     }
 }

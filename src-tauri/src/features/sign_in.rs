@@ -34,21 +34,14 @@ pub fn check(window: &WebviewWindow, url: &url::Url) {
         // their own way out of -- which they now can: off the Chat origins
         // `chat.js` leaves an ordinary link to the page that owns it, and for
         // the ones it does take it falls back to navigating this window.
-        log::warn!(
-            "sign-in: back at {} after redirecting twice; leaving it alone",
-            crate::redact::foreign_url(url)
-        );
+        log::warn!("sign-in: redirect limit reached");
         return;
     }
 
     let Ok(target) = crate::urls::sign_in_url().parse::<url::Url>() else {
         return;
     };
-    log::info!(
-        "sign-in: no session at {}; redirecting to {}",
-        crate::redact::foreign_url(url),
-        crate::redact::url(&target)
-    );
+    log::info!("sign-in: redirecting to Google sign-in");
 
     // From another thread on purpose. `navigate` runs inline when it is already
     // on the main thread, and this is called from inside the webview's own

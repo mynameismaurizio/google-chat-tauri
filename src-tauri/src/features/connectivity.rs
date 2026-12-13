@@ -57,7 +57,7 @@ const RECHECK: Duration = Duration::from_secs(30);
 /// in a release.
 ///
 /// ```text
-/// GOOGLE_CHAT_PROBE_HOST=192.0.2.1:443 ./google-chat-tauri   # TEST-NET-1, never routes
+/// GOOGLE_CHAT_PROBE_HOST=192.0.2.1:443 ./swag-gchat-client   # TEST-NET-1, never routes
 /// ```
 #[cfg(debug_assertions)]
 fn probe_host() -> String {
@@ -79,8 +79,8 @@ pub fn is_online() -> bool {
     let addresses = match host.to_socket_addrs() {
         Ok(addresses) => addresses,
         // DNS failure is itself the answer.
-        Err(e) => {
-            log::debug!("connectivity: cannot resolve {host}: {e}");
+        Err(_) => {
+            log::debug!("connectivity: could not resolve the probe host");
             return false;
         }
     };

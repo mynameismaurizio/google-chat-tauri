@@ -175,8 +175,8 @@ fn empty_dir(dir: &Path, keep: &[&str]) {
             std::fs::remove_file(&path)
         };
 
-        if let Err(e) = result {
-            eprintln!("reset: failed to remove {}: {e}", path.display());
+        if result.is_err() {
+            eprintln!("reset: failed to remove an app data entry");
         }
     }
 }

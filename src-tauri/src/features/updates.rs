@@ -30,7 +30,7 @@ const STARTUP_DELAY: Duration = Duration::from_secs(30);
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 /// GitHub rejects a request without one, and it is the polite thing to send.
-const USER_AGENT: &str = concat!("google-chat-tauri/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 
 /// Guards against a second scheduler if `start` is ever called twice.
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -58,7 +58,7 @@ pub enum Outcome {
     },
     /// The repository has no releases yet, or none that are not drafts.
     NoReleases,
-    Failed(String),
+    Failed,
 }
 
 /// Start the twice-daily schedule. Returns immediately.
@@ -100,7 +100,9 @@ fn automatic_check(app: &AppHandle) {
 
             offer(app, &version, &url);
         }
-        outcome => log::info!("updates: {outcome:?}"),
+        Outcome::Current => log::debug!("updates: current"),
+        Outcome::NoReleases => log::debug!("updates: no releases"),
+        Outcome::Failed => log::warn!("updates: automatic check failed"),
     }
 }
 
@@ -116,7 +118,7 @@ pub fn check_now(app: &AppHandle) {
         // Logged, because a manual check that only opens a dialog leaves no
         // trace of what it decided -- and "I clicked it and nothing happened"
         // is not something a log should be silent about.
-        log::info!("updates: checked on request -> {outcome:?}");
+        log::info!("updates: manual check completed");
 
         match outcome {
             Outcome::Available { version, url } => {
@@ -134,8 +136,8 @@ pub fn check_now(app: &AppHandle) {
             Outcome::NoReleases => {
                 tell(&app, "No updates", "There are no published releases yet.");
             }
-            Outcome::Failed(why) => {
-                log::warn!("updates: check failed: {why}");
+            Outcome::Failed => {
+                log::warn!("updates: manual check failed");
                 tell(
                     &app,
                     "Could not check for updates",
@@ -151,7 +153,7 @@ pub fn check_now(app: &AppHandle) {
 /// Blocking, so never call this on the main thread.
 fn check() -> Outcome {
     let url = crate::urls::releases_api();
-    log::debug!("updates: asking {}", crate::redact::url_str(&url));
+    log::debug!("updates: checking the fork release channel");
 
     // The provider has to be named, not just compiled in: ureq defaults to
     // Rustls and *panics* mid-request when the default is not the feature that
@@ -178,17 +180,17 @@ fn check() -> Outcome {
         // A private repository and a typo in the URL are both 404 here, and
         // neither is worth a dialog full of jargon.
         Err(ureq::Error::StatusCode(404)) => return Outcome::NoReleases,
-        Err(e) => return Outcome::Failed(e.to_string()),
+        Err(_) => return Outcome::Failed,
     };
 
     let releases: Vec<Release> = match response.body_mut().read_json() {
         Ok(releases) => releases,
-        Err(e) => return Outcome::Failed(format!("unreadable releases: {e}")),
+        Err(_) => return Outcome::Failed,
     };
 
     let running = match semver::Version::parse(normalise(current())) {
         Ok(running) => running,
-        Err(e) => return Outcome::Failed(format!("unreadable own version: {e}")),
+        Err(_) => return Outcome::Failed,
     };
 
     match newest(&releases) {
@@ -237,7 +239,7 @@ fn current() -> &'static str {
 fn offer(app: &AppHandle, version: &str, url: &str) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
-    log::info!("updates: {version} is available at {url}");
+    log::info!("updates: new version available");
 
     let app = app.clone();
     let url = url.to_string();
@@ -245,7 +247,7 @@ fn offer(app: &AppHandle, version: &str, url: &str) {
     app.clone()
         .dialog()
         .message(format!(
-            "Google Chat {version} is available. You have {}.\n\nThe download page \
+            "Swag GChat Client {version} is available. You have {}.\n\nThe download page \
              opens in your browser; install it the same way you installed this one.",
             current()
         ))

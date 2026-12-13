@@ -33,7 +33,7 @@ import time
 
 from Xlib import display
 
-BIN = pathlib.Path("src-tauri/target/debug/google-chat-tauri").resolve()
+BIN = pathlib.Path("src-tauri/target/debug/swag-gchat-client").resolve()
 SOURCE = pathlib.Path("src-tauri/src/features/notifications.rs")
 LOG = pathlib.Path("/tmp/gchat-notification-test.log")
 BUS = pathlib.Path("/tmp/gchat-notification-test.bus")

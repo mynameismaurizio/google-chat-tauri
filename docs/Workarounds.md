@@ -182,7 +182,7 @@ delivered two notes per message.
 
 ### The bundle ships a 48px icon that `tauri icon` does not make
 
-`deliver` names the icon (`google-chat-tauri`) rather than sending pixels, and `xfce4-notifyd` draws a named icon at
+`deliver` names the icon (`swag-gchat-client`) rather than sending pixels, and `xfce4-notifyd` draws a named icon at
 GTK's dialog size, 48px. With no 48px file in the theme, GTK3 takes the 128px one and draws it unscaled, so XFCE
 notifications carried a 128px logo. `icons/48x48.png` is listed in `bundle.icon` so the `.deb` installs it to
 `hicolor/48x48/apps`, and `scripts/gen-icons.py` writes it, since `pnpm tauri icon` would not. GNOME sizes the icon

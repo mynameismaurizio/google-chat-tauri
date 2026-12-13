@@ -40,7 +40,7 @@ pnpm run build:windows           # NSIS installer
 The app closes to the tray, so the window's ✕ will not stop it — and `dev` refuses to start a second copy:
 
 ```bash
-pkill -f 'target/debug/google-chat-tauri'
+pkill -f 'target/debug/swag-gchat-client'
 ```
 
 ## Tests
@@ -157,39 +157,16 @@ and anything destructive stays out: `menu_action` has an allow-list that exclude
 
 ## Logs
 
-Logs go to the platform log directory (`~/.local/share/com.ankurk91.google-chat-tauri/logs/` on Linux), reachable from
-**Help → Show Logs**. Debug builds log at `debug`, release at `info`; `tao` and `wry` are capped at `warn`. Timestamps
+Logs go to the platform log directory (`~/.local/share/io.github.mynameismaurizio.swag-gchat-client/logs/` on Linux), reachable from
+**Help → Show Logs**. Debug builds log at `debug`, release at `info`. The app log includes only this application’s diagnostics. Timestamps
 are local, not UTC.
 
-Every run opens with a block from `features::diagnostics`: version, platform and kernel, webview engine and version,
-desktop and display server, config and log paths, and the preferences in force. Almost every quirk in this app is
-specific to one of those, so a log without them cannot be acted on. **Help → Report an Issue** pre-fills a GitHub issue
-from the same function, so a report and its log can never disagree about the machine.
+Startup logs record the app version. **Help → Report an Issue** separately
+prepares platform and webview details for the user to review before submitting.
 
-Use `log::{debug,info,warn,error}` rather than `eprintln!` — stderr goes nowhere once the app is launched from a desktop
-menu. The page logs through the `page_log` command, which honours `error`, `warn` and `debug` and treats anything else
-as `info`.
-
-**A log line must not identify anyone.** These files are written to be attached to a public GitHub issue, so nothing
-that names the person running the app can go in one. Two things carry that without looking like it, and both have a
-redactor to go through:
-
-- **Paths**, because every one of ours starts at the home directory — `/home/jane`, or `C:\Users\Jane Smith`. Print
-  them with `redact::path`, which folds the home directory to `~` and reduces anything outside it to `.../name`.
-- **URLs**, because Google puts the signed-in address in the query (`Email`, `identifier`, `authuser`), an attachment
-  link carries a bearer token there, and the fragment on a Chat URL names the open conversation. Which redactor to use
-  depends on **who built the URL**:
-  - `redact::url` for one of ours — the releases endpoint, the sign-in target. Those paths are `format!`ed from
-    constants, so they describe our own code and name nobody. The path survives; the query becomes a count.
-  - `redact::foreign_url` for anything that came from the page — a clicked link, the address the window is on, a
-    download. There the path is content, not structure, and only the host survives. The host is kept because the
-    allow-list in `urls` routes on it, so it is the part a hand-off bug needs.
-
-  `chat.js` logs nothing but page-supplied URLs, so its `redactUrl` is the `foreign_url` rule.
-
-`commands::show_notification` records a fixed receipt message and passes the title and body to the OS. Notification
-logs record only receipt, delivery, activation, or failure. Preview text, identifiers, tags, and links stay out of the
-logs. Download logs record the redacted source URL and omit the filename.
+Page diagnostics use a fixed list of event names. Rust chooses each message and
+severity. Message text, link destinations, attachment names, clipboard details,
+and conversation identifiers are omitted from event logs.
 
 ## Updates and the network
 
@@ -201,7 +178,7 @@ the deb most people install; `uploadUpdaterJson` is off in `release.yml` for the
 One thread schedules it: thirty seconds after launch, then every twelve hours. An automatic check is silent unless there
 is something new, and silent about a version it has already offered (`offered_version` in the config). **Help → Check
 for Updates** always answers, because a manual check that appears to do nothing is indistinguishable from a broken one.
-**Preferences → Check for Updates Automatically** turns the scheduled half off.
+Automatic checks are off by default and can be enabled in Preferences. Both checks use this fork’s release channel.
 
 A release flagged pre-release on GitHub is never offered, whatever is running. `0.x` used to be carved out — every
 release of it was tagged pre-release, so someone on 0.0.1 had to hear about 0.0.2 — and running a beta used to opt you
@@ -222,12 +199,12 @@ control — the single-instance plugin hands the running process the new argv:
 
 ```bash
 cargo build --manifest-path src-tauri/Cargo.toml
-./src-tauri/target/debug/google-chat-tauri &
-./src-tauri/target/debug/google-chat-tauri --test-notification    # via the window.Notification shim, like Chat's own
-./src-tauri/target/debug/google-chat-tauri --test-activation      # stands in for the click on the popup
-./src-tauri/target/debug/google-chat-tauri --test-reset           # Reset App Data without answering its modal
-./src-tauri/target/debug/google-chat-tauri --test-update-check    # skips the thirty-second wait
-./src-tauri/target/debug/google-chat-tauri --test-links-in-app    # ticks Preferences → Open Every Link in This Window
+./src-tauri/target/debug/swag-gchat-client &
+./src-tauri/target/debug/swag-gchat-client --test-notification    # via the window.Notification shim, like Chat's own
+./src-tauri/target/debug/swag-gchat-client --test-activation      # stands in for the click on the popup
+./src-tauri/target/debug/swag-gchat-client --test-reset           # Reset App Data without answering its modal
+./src-tauri/target/debug/swag-gchat-client --test-update-check    # skips the thirty-second wait
+./src-tauri/target/debug/swag-gchat-client --test-links-in-app    # ticks Preferences → Open Every Link in This Window
 ```
 
 Three environment variables, all debug-only — each one can quietly change a policy, which has no place in a release:

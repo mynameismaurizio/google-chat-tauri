@@ -48,15 +48,15 @@ const GRANT: Duration = Duration::from_secs(5 * 60);
 /// business in a release.
 ///
 /// ```text
-/// GOOGLE_CHAT_LINK_GRANT_SECS=10 ./google-chat-tauri
+/// GOOGLE_CHAT_LINK_GRANT_SECS=10 ./swag-gchat-client
 /// ```
 #[cfg(debug_assertions)]
 pub fn grant() -> Duration {
     match std::env::var("GOOGLE_CHAT_LINK_GRANT_SECS") {
         Ok(secs) => match secs.parse() {
             Ok(secs) => Duration::from_secs(secs),
-            Err(e) => {
-                log::warn!("external links: ignoring GOOGLE_CHAT_LINK_GRANT_SECS={secs}: {e}");
+            Err(_) => {
+                log::warn!("external links: ignoring an invalid grant duration");
                 GRANT
             }
         },
@@ -240,7 +240,9 @@ pub fn open_meet(app: AppHandle, url: url::Url, prefer_app: bool) {
                 .stderr(std::process::Stdio::null())
                 .status()
                 .is_ok_and(|status| status.success());
-            if !opened {
+            if opened {
+                log::info!("link handed off to Google Meet");
+            } else {
                 open_in_browser(&app, url.as_str());
             }
         });
@@ -270,15 +272,10 @@ mod meet_tests {
 }
 
 pub fn open_in_browser(app: &AppHandle, url: &str) {
-    log::info!(
-        "opening externally: {}",
-        crate::redact::foreign_url_str(url)
-    );
-    if let Err(e) = app.opener().open_url(url, None::<&str>) {
-        log::error!(
-            "failed to open {} externally: {e}",
-            crate::redact::foreign_url_str(url)
-        );
+    if app.opener().open_url(url, None::<&str>).is_ok() {
+        log::info!("link handed off to browser");
+    } else {
+        log::warn!("could not hand off link to browser");
     }
 }
 
@@ -295,11 +292,7 @@ pub fn navigation_guard(url: &url::Url) -> bool {
     // `about:blank` is routine (OAuth popups, form targets) and not worth
     // logging as a problem; anything else is worth seeing.
     if url.scheme() != "about" {
-        log::warn!(
-            "blocked navigation to scheme {}: {}",
-            url.scheme(),
-            crate::redact::foreign_url(url)
-        );
+        log::warn!("blocked unsupported navigation scheme");
     }
     false
 }

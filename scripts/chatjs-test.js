@@ -300,17 +300,9 @@ const anchor = (href, target) => ({ tagName: 'A', href, target, parentElement: n
 console.log('[1/9] boot');
 {
   const { window, document, calls } = load({ href: 'https://mail.google.com/chat/u/0/?hl=en#chat/dm/AAAA' });
-  const attached = calls.find((c) => c.command === 'page_log' && /attached to/.test(c.args.message));
-  check('reports itself once ready', !!attached);
-  // The log file is written to be attached to a public issue. The fragment
-  // names the conversation someone has open and the query can carry identity,
-  // so neither may reach it -- see redact.rs for the Rust half.
-  check(
-    'says where it attached without naming the conversation',
-    !!attached &&
-      attached.args.message === 'chat.js attached to https://mail.google.com/<path>?<1 params>#<fragment>',
-    attached && attached.args.message
-  );
+  const attached = calls.find((c) => c.command === 'page_log');
+  check('reports readiness using only a fixed event name',
+    !!attached && JSON.stringify(attached.args) === '{"event":"chat-ready"}');
   check('replaces window.Notification', typeof window.Notification === 'function');
   check('keeps the native window.open reachable', typeof window.open.__gchat_native === 'function');
   check('registers click and keydown listeners', !!document.listeners.click && !!document.listeners.keydown);
@@ -421,7 +413,10 @@ console.log('[2b/9] compact layout');
   originalNewChat.addEventListener('click', () => opens++);
   const body = element('body');
   body.querySelectorAll = () => [];
-  const { document, observers, drainFrames } = load({
+  const identity = element('a');
+  const queryHeader = header.querySelector.bind(header);
+  header.querySelector = (selector) => selector.includes('Google Account:') ? identity : queryHeader(selector);
+  const { document, observers, drainFrames, calls } = load({
     dom: {
       header,
       createElement(tag) {
@@ -439,8 +434,9 @@ console.log('[2b/9] compact layout');
   check('renders one real presence dot that screen readers skip',
     dot?.getAttribute('aria-hidden') === 'true');
   const brandedControl = header.querySelector('[data-gchat-brand]');
+  const brandLabel = brandedControl.querySelector('[data-gchat-brand-label]');
   check('uses the generic Chat label and identifies the home action',
-    brandedControl?.textContent === 'Chat' && brandedControl.getAttribute('aria-label') === 'Google Chat home');
+    brandLabel.textContent === 'Chat' && brandedControl.getAttribute('aria-label') === 'Google Chat home');
   status.setAttribute('aria-label', 'Your status: Do not disturb');
   const headerObserver = observers.find((observer) => observer.targets.some(({ target }) => target === header));
   headerObserver.fire();
@@ -454,6 +450,23 @@ console.log('[2b/9] compact layout');
   check('updates the presence color when the web app changes status',
     status.getAttribute('data-gchat-presence') === 'busy' &&
     status.querySelector('[data-gchat-dot]') === dot);
+
+  const lastNameReport = () => calls.filter(({ command }) => command === 'set_first_name').at(-1)?.args.name;
+  identity.setAttribute('aria-label', 'Google Account: Élodie Example (private@example.test)');
+  headerObserver.fire();
+  drainFrames();
+  check('uses only the first name for branding and the native title',
+    brandLabel.textContent === 'Élodie’s Chat' && lastNameReport() === 'Élodie');
+  identity.setAttribute('aria-label', 'Google Account: Alex Example (alex@example.test)');
+  headerObserver.fire();
+  drainFrames();
+  check('updates branding when the account changes',
+    brandLabel.textContent === 'Alex’s Chat' && lastNameReport() === 'Alex');
+  identity.setAttribute('aria-label', 'Google Account: private@example.test');
+  headerObserver.fire();
+  drainFrames();
+  check('restores generic branding when the account exposes only an email address',
+    brandLabel.textContent === 'Chat' && lastNameReport() === null);
 
   const pending = load({ dom: { readyState: 'loading' } });
   check('waits for the document to finish parsing', !pending.document.getElementById('gchat-layout'));
@@ -913,12 +926,8 @@ console.log('[5/9] click interception');
     'hands Rust the whole link',
     !!handedOff && handedOff.args.url === 'https://example.test/away?token=secret#place'
   );
-  const logged = calls.find((c) => c.command === 'page_log' && /link intercepted/.test(c.args.message));
-  check(
-    'but logs only the host it went to',
-    !!logged && logged.args.message === 'link intercepted: https://example.test/<path>?<1 params>#<fragment>',
-    logged && logged.args.message
-  );
+  check('keeps link destinations out of page diagnostics',
+    calls.filter((c) => c.command === 'page_log').every((c) => c.args.event === 'chat-ready'));
 
   const before = calls.filter((c) => c.command === 'open_external_url').length;
   clickOn(anchor('https://mail.google.com/chat/u/0/#chat/home'));
@@ -1206,7 +1215,7 @@ console.log('[6d/9] unread count from the sidebar');
     advance(15000);
     tick();
   }
-  const warned = calls.filter((c) => c.command === 'page_log' && /sidebar count read 0/.test(c.args.message));
+  const warned = calls.filter((c) => c.command === 'page_log' && c.args.event === 'unread-counter-unavailable');
   check('says once when the sidebar stops yielding a count', warned.length === 1, `${warned.length} warning(s)`);
 }
 
@@ -1394,7 +1403,7 @@ async function rest() {
     check('offers a retry button', body.innerHTML.includes('<button class="retry"'));
     check(
       'says so in the app log',
-      calls.some((c) => c.command === 'page_log' && /load failed/.test(c.args.message))
+      calls.some((c) => c.command === 'page_log' && c.args.event === 'offline-page-shown')
     );
 
     // The retry must aim somewhere other than the URL that failed: WebKit's
@@ -1523,10 +1532,9 @@ async function rest() {
       await settle();
       check('does not replay its own replay', box.received.length === 1);
 
-      const logged = calls.find((c) => c.command === 'page_log' && /image paste/.test(c.args.message));
-      check('logs the size and type, never the content', !!logged &&
-        logged.args.message === 'image paste: replayed image/png, 623 bytes, handled=true',
-        logged && logged.args.message);
+      check('reports image paste without clipboard details',
+        calls.some((c) => c.command === 'page_log' &&
+          JSON.stringify(c.args) === '{"event":"clipboard-image-replayed"}'));
     }
     {
       let reads = 0;
@@ -1561,7 +1569,7 @@ async function rest() {
       fire(document, 'paste', paste([], { target: box }));
       await settle();
       check('does nothing when there is no image to be had', box.received.length === 0 &&
-        !calls.some((c) => c.command === 'page_log' && /image paste/.test(c.args.message)));
+        !calls.some((c) => c.command === 'page_log' && c.args.event === 'clipboard-image-replayed'));
     }
     {
       const refusal = Object.assign(new Error('the clipboard holds a secret'), { name: 'NotAllowedError' });
@@ -1570,10 +1578,9 @@ async function rest() {
       });
       fire(document, 'paste', paste([], { target: target() }));
       await settle();
-      const warned = calls.find((c) => c.command === 'page_log' && c.args.level === 'warn');
-      check('reports a refused read by name only', !!warned &&
-        warned.args.message === 'image paste: clipboard unreadable: NotAllowedError',
-        warned && warned.args.message);
+      check('reports a refused read without the underlying error text',
+        calls.some((c) => c.command === 'page_log' &&
+          JSON.stringify(c.args) === '{"event":"clipboard-read-failed"}'));
     }
     {
       const clipboard = clipboardWith([imageItem]);

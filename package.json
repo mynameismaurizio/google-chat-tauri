@@ -1,10 +1,10 @@
 {
-  "name": "google-chat-tauri",
+  "name": "swag-gchat-client",
   "version": "1.7.0",
   "private": true,
   "description": "Unofficial desktop app for Google Chat.",
-  "homepage": "https://github.com/ankurk91/google-chat-tauri",
-  "repository": "https://github.com/ankurk91/google-chat-tauri",
+  "homepage": "https://github.com/mynameismaurizio/google-chat-tauri",
+  "repository": "https://github.com/mynameismaurizio/google-chat-tauri",
   "author": "ankurk91",
   "license": "GPL-3.0-only",
   "packageManager": "pnpm@12.21.0",

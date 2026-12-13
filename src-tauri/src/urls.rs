@@ -65,15 +65,12 @@ const PROMPTS: &str = "### What happened
 /// Where the rest of the answers already are, written down.
 const LOGS: &str = "### Logs
 
-Help > Show Logs, then attach the log file. The block at the top of it is the
-part that matters.
+Help > Show Logs, then attach the log file if it helps explain the problem.
 ";
 
 /// Pre-filled "Report an Issue" link for the Help menu.
 ///
-/// The facts come from `diagnostics::facts`, the same function that writes the
-/// log header, so a report and its attached log can never disagree about which
-/// machine they came from.
+/// Include the OS and webview details in the draft for the user to review.
 pub fn issue_url() -> String {
     let facts: String = crate::features::diagnostics::facts()
         .iter()
@@ -248,7 +245,10 @@ pub fn is_chat_page(url: &url::Url) -> bool {
 }
 
 fn is_standard_https(url: &url::Url) -> bool {
-    url.scheme() == "https" && url.port().is_none()
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
 }
 
 #[cfg(test)]

@@ -37,7 +37,7 @@ keys under test are ones you can undo by relaunching.
 
 $ErrorActionPreference = 'Stop'
 
-$Bin = Join-Path $PSScriptRoot '..\src-tauri\target\debug\google-chat-tauri.exe'
+$Bin = Join-Path $PSScriptRoot '..\src-tauri\target\debug\swag-gchat-client.exe'
 $Bin = [System.IO.Path]::GetFullPath($Bin)
 if (-not (Test-Path $Bin)) {
     Write-Output "no binary at $Bin -- run: cargo build --manifest-path src-tauri/Cargo.toml"
@@ -66,7 +66,7 @@ function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
 }
 
 function Stop-App {
-    Get-Process google-chat-tauri -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-Process swag-gchat-client -ErrorAction SilentlyContinue | ForEach-Object {
         try { $_.Kill() } catch { }
     }
     Start-Sleep -Milliseconds 800
@@ -83,7 +83,7 @@ function Start-App {
     # which reads like the app having lost its menu.
     for ($i = 0; $i -lt 40; $i++) {
         Start-Sleep -Milliseconds 500
-        $p = Get-Process google-chat-tauri -ErrorAction SilentlyContinue |
+        $p = Get-Process swag-gchat-client -ErrorAction SilentlyContinue |
              Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
         if ($p -and [WT.Win]::GetMenu($p.MainWindowHandle) -ne [IntPtr]::Zero) { return $p }
     }

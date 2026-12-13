@@ -30,9 +30,9 @@ import time
 from Xlib import X, display
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
-BIN = REPO / "src-tauri/target/debug/google-chat-tauri"
-IDENT = "com.ankurk91.google-chat-tauri"
-WM_CLASS = "google-chat-tauri"
+BIN = REPO / "src-tauri/target/debug/swag-gchat-client"
+IDENT = "io.github.mynameismaurizio.swag-gchat-client"
+WM_CLASS = "swag-gchat-client"
 # Planted in the files a session lives in; nothing may still contain it after.
 MARKER = b"planted-session"
 

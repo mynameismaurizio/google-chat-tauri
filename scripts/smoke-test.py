@@ -31,9 +31,9 @@ import time
 
 from Xlib import X, Xatom, display
 
-BIN = pathlib.Path("src-tauri/target/debug/google-chat-tauri").resolve()
-IDENT = "com.ankurk91.google-chat-tauri"
-WM_CLASS = "google-chat-tauri"
+BIN = pathlib.Path("src-tauri/target/debug/swag-gchat-client").resolve()
+IDENT = "io.github.mynameismaurizio.swag-gchat-client"
+WM_CLASS = "swag-gchat-client"
 
 dpy = display.Display()
 root = dpy.screen().root

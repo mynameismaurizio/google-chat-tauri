@@ -3,7 +3,6 @@ mod config;
 mod features;
 mod icons;
 mod inject;
-mod redact;
 mod state;
 mod urls;
 
@@ -40,7 +39,7 @@ pub fn run() {
             // --test-notification` fires one without needing the tray menu,
             // which makes the notification path scriptable.
             // Same trick for the reset path, which otherwise needs a human to
-            // answer a modal: `google-chat-tauri --test-reset`.
+            // answer a modal: `swag-gchat-client --test-reset`.
             #[cfg(debug_assertions)]
             if argv.iter().any(|a| a == "--test-reset") {
                 features::reset::perform(app);
@@ -73,7 +72,7 @@ pub fn run() {
             }
 
             // Clicking the popup itself cannot be scripted, so this stands in
-            // for it: `google-chat-tauri --test-activation`.
+            // for it: `swag-gchat-client --test-activation`.
             #[cfg(debug_assertions)]
             if argv.iter().any(|a| a == "--test-activation") {
                 features::notifications::activate_last(app);
@@ -111,9 +110,8 @@ pub fn run() {
                 } else {
                     log::LevelFilter::Info
                 })
-                // These are chatty and say nothing we need.
-                .level_for("tao", log::LevelFilter::Warn)
-                .level_for("wry", log::LevelFilter::Warn)
+                // Dependency diagnostics can include raw URLs or paths.
+                .filter(|entry| entry.target().starts_with("app_lib::"))
                 // Local time, not UTC: the first thing anyone does with a log
                 // is line it up against when they saw the problem.
                 .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
@@ -152,11 +150,10 @@ pub fn run() {
             let hidden = prefs.start_hidden || std::env::args().any(|a| a == "--hidden");
 
             // Before anything that can fail, so a log from a launch that died
-            // still says which machine and build it died on.
-            features::diagnostics::log_startup(handle, &prefs, hidden);
+            // still identifies the build.
+            features::diagnostics::log_startup(handle);
 
-            // After the log line above, so a report shows the state before any
-            // repair; before the menu, which reads the result for its checkbox.
+            // Reconcile before the menu reads the state for its checkbox.
             features::autostart::reconcile(handle);
 
             let window = features::window::create(handle)?;

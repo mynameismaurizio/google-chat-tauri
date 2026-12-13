@@ -27,7 +27,7 @@ use crate::state::AppState;
 /// of the user, and on Linux there are setups where the tray is all there is.
 pub fn about_metadata() -> AboutMetadata<'static> {
     AboutMetadata {
-        name: Some("Google Chat".into()),
+        name: Some("Swag GChat Client".into()),
         icon: crate::icons::decode(crate::icons::APP).ok(),
         version: Some(env!("CARGO_PKG_VERSION").into()),
         authors: Some(vec!["ankurk91".into()]),
@@ -370,18 +370,18 @@ pub fn handle(app: &AppHandle, id: &str) {
         "copy-url" => {
             use tauri_plugin_clipboard_manager::ClipboardExt;
             if let Ok(url) = window.url()
-                && let Err(e) = app.clipboard().write_text(url.to_string())
+                && app.clipboard().write_text(url.to_string()).is_err()
             {
-                log::error!("failed to copy url: {e}");
+                log::error!("failed to copy page link");
             }
         }
         "show-logs" => match app.path().app_log_dir() {
             Ok(dir) => {
-                if let Err(e) = tauri_plugin_opener::reveal_item_in_dir(&dir) {
-                    log::error!("failed to reveal {}: {e}", crate::redact::path(&dir));
+                if tauri_plugin_opener::reveal_item_in_dir(&dir).is_err() {
+                    log::error!("could not reveal the log directory");
                 }
             }
-            Err(e) => log::error!("no log directory: {e}"),
+            Err(_) => log::error!("no log directory"),
         },
 
         "reset-app" => crate::features::reset::request(app),

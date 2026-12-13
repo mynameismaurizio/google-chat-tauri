@@ -14,6 +14,7 @@ description = "Commands the embedded Google Chat page is allowed to call."
 commands.allow = [
   "page_log",
   "set_unread_count",
+  "set_first_name",
   "open_external_url",
   "show_notification",
   "menu_action",

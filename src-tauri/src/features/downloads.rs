@@ -25,20 +25,11 @@ pub fn handle<R: Runtime>(webview: Webview<R>, event: tauri::webview::DownloadEv
                 return false;
             };
             *destination = path;
-            log::info!(
-                "downloading {}",
-                crate::redact::foreign_url_str(url.as_str())
-            );
+            log::info!("download started");
         }
-        tauri::webview::DownloadEvent::Finished { url, success, .. } => match success {
-            true => log::info!(
-                "downloaded {}",
-                crate::redact::foreign_url_str(url.as_str())
-            ),
-            false => log::warn!(
-                "download failed: {}",
-                crate::redact::foreign_url_str(url.as_str())
-            ),
+        tauri::webview::DownloadEvent::Finished { success, .. } => match success {
+            true => log::info!("download finished"),
+            false => log::warn!("download failed"),
         },
         _ => {}
     }

@@ -1,21 +1,9 @@
-//! The block of facts every log file opens with.
+//! Startup diagnostics and the facts included in a user-requested issue report.
 //!
-//! A log that starts at `unread: count=0` says nothing about the machine it
-//! came from, and almost everything this app works around is specific to that
-//! machine: the tray delivering no clicks, the badge needing libunity, which
-//! notification daemon is listening, a blank window meaning a graphics driver.
-//! A bug report is only actionable with the version, the webview and the
-//! session underneath it, so they go in first, before anything can go wrong.
-
-use tauri::{AppHandle, Manager};
-
-use crate::config::Prefs;
+use tauri::AppHandle;
 
 /// The facts a bug report cannot do without, as `label: value` lines.
 ///
-/// Two places need exactly these and they must not drift apart: the log header
-/// below, and the environment block `urls::issue_url` pre-fills. A report whose
-/// environment disagrees with its attached log is worse than one with neither.
 pub fn facts() -> Vec<String> {
     let mut facts = Vec::new();
 
@@ -66,34 +54,8 @@ pub fn profile() -> &'static str {
     }
 }
 
-pub fn log_startup(app: &AppHandle, prefs: &Prefs, launched_hidden: bool) {
-    let info = app.package_info();
-    log::info!(
-        "{} {} ({}) — {}",
-        info.name,
-        info.version,
-        profile(),
-        app.config().identifier
-    );
-
-    for fact in facts() {
-        log::info!("{fact}");
-    }
-
-    if let Ok(dir) = app.path().app_config_dir() {
-        log::info!("config dir: {}", crate::redact::path(&dir));
-    }
-    if let Ok(dir) = app.path().app_log_dir() {
-        log::info!("log dir: {}", crate::redact::path(&dir));
-    }
-
-    log::info!(
-        "prefs: zoom={} start_hidden={} menu_bar_icon={} autostart={} launched_hidden={launched_hidden}",
-        prefs.zoom,
-        prefs.start_hidden,
-        prefs.show_menu_bar_icon,
-        crate::features::autostart::is_enabled(app),
-    );
+pub fn log_startup(app: &AppHandle) {
+    log::info!("app started, version {}", app.package_info().version);
 }
 
 /// The distribution and kernel, on the one platform where they vary enough to

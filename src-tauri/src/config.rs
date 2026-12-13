@@ -53,7 +53,7 @@ impl Default for Prefs {
             zoom: 1.0,
             start_hidden: false,
             show_menu_bar_icon: true,
-            check_updates: true,
+            check_updates: false,
             offered_version: String::new(),
             spellcheck: true,
             spell_languages: None,
@@ -206,13 +206,10 @@ pub fn load(app: &AppHandle) -> Prefs {
     };
 
     match std::fs::read_to_string(&p) {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
+        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|_| {
             // A corrupt file should not stop the app from starting; electron's
             // store did the same via `clearInvalidConfig`.
-            log::error!(
-                "config: ignoring unreadable {}: {e}",
-                crate::redact::path(&p)
-            );
+            log::error!("config: ignoring unreadable preferences");
             Prefs::default()
         }),
         Err(_) => Prefs::default(),
@@ -231,8 +228,8 @@ fn write(app: &AppHandle, json: &str) -> bool {
 
     match write_to(&p, json) {
         Ok(()) => true,
-        Err(e) => {
-            log::error!("config: failed to write {}: {e}", crate::redact::path(&p));
+        Err(_) => {
+            log::error!("config: failed to write preferences");
             false
         }
     }

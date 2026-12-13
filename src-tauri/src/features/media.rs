@@ -35,20 +35,17 @@ pub fn answer<R: Runtime>(webview: Webview<R>, kind: PermissionKind) -> Permissi
 
     let page = webview.url().ok();
     let allow = should_allow(page.as_ref());
-    let on = page
-        .as_ref()
-        .map(crate::redact::foreign_url)
-        .unwrap_or_else(|| "<no url>".into());
+
     if !allow {
-        log::info!("media: refused {kind:?} on {on}");
+        log::info!("media: refused {kind:?}");
         return PermissionResponse::Deny;
     }
 
     if cfg!(target_os = "linux") {
-        log::info!("media: allowed {kind:?} on {on}");
+        log::info!("media: allowed {kind:?}");
         PermissionResponse::Allow
     } else {
-        log::info!("media: deferring {kind:?} on {on} to the webview");
+        log::info!("media: deferring {kind:?} to the webview");
         PermissionResponse::Default
     }
 }

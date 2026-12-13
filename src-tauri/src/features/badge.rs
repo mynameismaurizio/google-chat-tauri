@@ -23,7 +23,7 @@
 //!     this purpose, and `libunity9` arrives as a dependency of `nautilus`, so
 //!     both halves are present on a stock install. Verified on 26.04 by
 //!     watching `com.canonical.Unity.LauncherEntry` on the bus: the app emits
-//!     `application://Google Chat.desktop` with `count`/`count-visible`, and
+//!     `application://Swag GChat Client.desktop` with `count`/`count-visible`, and
 //!     the id matches what the deb installs because Tauri derives it from
 //!     `productName`. Renaming the app in `tauri.conf.json` without renaming
 //!     the desktop entry would silently break it.
@@ -56,13 +56,7 @@ pub fn apply(app: &AppHandle) {
 
     // Shows in Alt-Tab and every desktop's window list. On Linux this is the
     // indicator most users actually notice.
-    let name = &app.package_info().name;
-    let title = if count > 0 {
-        format!("{name} ({count})")
-    } else {
-        name.clone()
-    };
-    let _ = window.set_title(&title);
+    crate::features::window::refresh_title(&window);
 
     // macOS dock badge; best-effort elsewhere (see the module note).
     let _ = window.set_badge_count(if count > 0 { Some(count) } else { None });

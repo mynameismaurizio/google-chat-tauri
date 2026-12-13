@@ -1,14 +1,14 @@
-# Google Chat (Tauri)
+# Swag GChat Client
 
 <p align="center">
   <img src=".github/banner.jpg" width="900"
        alt="Google Chat for your desktop: tray icon, desktop notifications, native window, built with Tauri">
 </p>
 
-[![ci](https://github.com/ankurk91/google-chat-tauri/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ankurk91/google-chat-tauri/actions/workflows/ci.yml)
-[![release](https://github.com/ankurk91/google-chat-tauri/actions/workflows/release.yml/badge.svg)](https://github.com/ankurk91/google-chat-tauri/actions/workflows/release.yml)
-[![latest](https://img.shields.io/github/v/release/ankurk91/google-chat-tauri?sort=semver&display_name=tag&label=latest&cacheSeconds=3600)](https://github.com/ankurk91/google-chat-tauri/releases/latest)
-[![downloads](https://img.shields.io/github/downloads/ankurk91/google-chat-tauri/total?cacheSeconds=3600)](https://somsubhra.github.io/github-release-stats/?username=ankurk91&repository=google-chat-tauri&page=1&per_page=30)
+[![ci](https://github.com/mynameismaurizio/google-chat-tauri/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mynameismaurizio/google-chat-tauri/actions/workflows/ci.yml)
+[![release](https://github.com/mynameismaurizio/google-chat-tauri/actions/workflows/release.yml/badge.svg)](https://github.com/mynameismaurizio/google-chat-tauri/actions/workflows/release.yml)
+[![latest](https://img.shields.io/github/v/release/mynameismaurizio/google-chat-tauri?sort=semver&display_name=tag&label=latest&cacheSeconds=3600)](https://github.com/mynameismaurizio/google-chat-tauri/releases/latest)
+[![downloads](https://img.shields.io/github/downloads/mynameismaurizio/google-chat-tauri/total?cacheSeconds=3600)](https://somsubhra.github.io/github-release-stats/?username=mynameismaurizio&repository=google-chat-tauri&page=1&per_page=30)
 [![tauri](https://img.shields.io/badge/built%20with-Tauri%20v2-24C8DB?logo=tauri&logoColor=white)](https://v2.tauri.app)
 [![licence](https://img.shields.io/badge/licence-GPL--3.0--only-blue.svg)](LICENSE.txt)
 
@@ -58,9 +58,7 @@ longer maintained, was 66 MB.
 - **A way back from a wedged session** — **Help → Reset App Data** signs you out, returns every preference to its
   default and restarts the app clean. **Show Logs** and **Report an Issue** are next to it.
 
-The app does not collect analytics and does not update itself. It does ask GitHub twice a day whether a newer
-release exists, and tells you if there is one — you download and install it yourself. That can be turned off in
-**Preferences**.
+The app does not collect analytics and does not update itself. Automatic update checks are off by default. Manual checks use this fork’s GitHub releases.
 
 **Sign-in that leaves Google** — an external identity provider, or SSO through Okta, Entra ID, Ping and the like —
 redirects to a host belonging to your organisation. The app cannot know that address ahead of time, so it is not on the
@@ -88,24 +86,24 @@ A couple of small things behave differently depending on your desktop — see
 
 ## Install
 
-Everything below comes from the [latest release](https://github.com/ankurk91/google-chat-tauri/releases).
+Everything below comes from the [latest release](https://github.com/mynameismaurizio/google-chat-tauri/releases).
 
 ### Linux — `.deb` (Debian, Ubuntu, Linux Mint)
 
 ```bash
-sudo apt install ./google-chat-tauri_*_linux-amd64.deb
+sudo apt install ./swag-gchat-client_*_linux-amd64.deb
 ```
 
 The leading `./` matters — without a path, `apt` looks for a package by that name in your repositories. Installing this
 way pulls in the dependencies (`libwebkit2gtk-4.1-0`, `libgtk-3-0`, `libayatana-appindicator3-1` and OpenSSL) in the
 same step; they come from your distribution and are usually installed already.
 
-Then launch **Google Chat** from your applications menu.
+Then launch **Swag GChat Client** from your applications menu.
 
 **Uninstall.**
 
 ```bash
-sudo apt purge google-chat
+sudo apt purge swag-gchat-client
 ```
 
 ### Linux — `.AppImage` (any distribution)
@@ -114,25 +112,25 @@ An alternative if you would rather not install anything, or your distribution is
 than the `.deb`, because it carries its own copy of the web engine instead of using the one your system already has:
 
 ```bash
-chmod +x google-chat-tauri_*_linux-amd64.AppImage
-./google-chat-tauri_*_linux-amd64.AppImage
+chmod +x swag-gchat-client_*_linux-amd64.AppImage
+./swag-gchat-client_*_linux-amd64.AppImage
 ```
 
 **Uninstall.** Nothing was installed, so delete the file and the data it wrote:
 
 ```bash
-rm -rf google-chat-tauri_*_linux-amd64.AppImage \
-  ~/.local/share/com.ankurk91.google-chat-tauri \
-  ~/.config/com.ankurk91.google-chat-tauri \
-  ~/.cache/com.ankurk91.google-chat-tauri \
-  ~/.config/autostart/'Google Chat.desktop'
+rm -rf swag-gchat-client_*_linux-amd64.AppImage \
+  ~/.local/share/io.github.mynameismaurizio.swag-gchat-client \
+  ~/.config/io.github.mynameismaurizio.swag-gchat-client \
+  ~/.cache/io.github.mynameismaurizio.swag-gchat-client \
+  ~/.config/autostart/'Swag GChat Client.desktop'
 ```
 
 AppImageLauncher and `appimaged` add a menu entry of their own under `~/.local/share/applications/`; remove that too.
 
 ### macOS — `.dmg`
 
-The dmg is universal — Apple Silicon and Intel. Drag **Google Chat** into **Applications**.
+The dmg is universal — Apple Silicon and Intel. Drag **Swag GChat Client** into **Applications**.
 
 The build is unsigned, so the first launch is blocked and the dialog offers to move the app to the Bin. Do not:
 

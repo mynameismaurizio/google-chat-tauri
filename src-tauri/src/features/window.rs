@@ -47,6 +47,12 @@ pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             // nothing is painted yet, which is the moment to notice that Google
             // has parked the window on a page with no way back into the app.
             tauri::webview::PageLoadEvent::Started => {
+                if webview
+                    .state::<crate::state::AppState>()
+                    .set_first_name(None)
+                {
+                    refresh_title(&webview);
+                }
                 crate::features::sign_in::check(&webview, payload.url());
             }
             // Belt and braces. The initialization script is the real mechanism
@@ -63,6 +69,14 @@ pub fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             }
         })
         .build()
+}
+
+pub fn refresh_title(window: &WebviewWindow) {
+    let app = window.app_handle();
+    let title = app
+        .state::<crate::state::AppState>()
+        .window_title(&app.package_info().name);
+    let _ = window.set_title(&title);
 }
 
 /// Bring the main window back -- from the tray, from minimised, or from another

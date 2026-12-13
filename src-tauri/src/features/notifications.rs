@@ -195,14 +195,14 @@ fn deliver(app: &AppHandle, id: u32, title: &str, body: Option<&str>) {
     let mut builder = notify_rust::Notification::new();
     builder
         .summary(title)
-        .appname("Google Chat")
+        .appname("Swag GChat Client")
         // Matches the `Icon=` key in the installed .desktop entry. Falls back to
         // the daemon's default when running unpackaged.
-        .icon("google-chat-tauri")
+        .icon("swag-gchat-client")
         // Names the .desktop entry, so the app gets per-app notification
         // settings instead of an anonymous event. Must match the installed
         // desktop file (see Workarounds.md).
-        .hint(notify_rust::Hint::DesktopEntry("Google Chat".into()))
+        .hint(notify_rust::Hint::DesktopEntry("Swag GChat Client".into()))
         // The page plays its own sound; without this the daemon adds a second.
         .hint(notify_rust::Hint::SuppressSound(true))
         // Chat notifications are transient; let the daemon time them out.

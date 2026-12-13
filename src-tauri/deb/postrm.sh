@@ -14,7 +14,7 @@ case "$1" in
   *) exit 0 ;;
 esac
 
-APP_ID="com.ankurk91.google-chat-tauri"
+APP_ID="io.github.mynameismaurizio.swag-gchat-client"
 
 CURRENT_USER=$(id -un)
 TARGET_USER=${SUDO_USER:-$CURRENT_USER}
@@ -44,7 +44,7 @@ remove -rf -- "$USER_HOME/.config/$APP_ID"
 # weaker reset than the in-app one.
 remove -rf -- "$USER_HOME/.cache/$APP_ID"
 # Launch-at-login entry, if the user enabled it
-remove -f -- "$USER_HOME/.config/autostart/Google Chat.desktop"
+remove -f -- "$USER_HOME/.config/autostart/Swag GChat Client.desktop"
 remove -f -- "$USER_HOME/.config/autostart/google-chat-tauri.desktop"
 
 exit 0
