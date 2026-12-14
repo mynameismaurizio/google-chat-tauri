@@ -212,7 +212,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         )
         .build()?;
 
-    let help = SubmenuBuilder::new(app, "Help")
+    let help = SubmenuBuilder::new(app, "Help");
+    #[cfg(target_os = "macos")]
+    let help =
+        help.item(&MenuItemBuilder::with_id("test-banner", "Send Test Notification").build(app)?);
+    let help = help
         .item(&MenuItemBuilder::with_id("check-updates", "Check for Updates").build(app)?)
         .separator()
         .item(&MenuItemBuilder::with_id("report-issue", "Report an Issue").build(app)?)
@@ -330,6 +334,8 @@ pub fn handle(app: &AppHandle, id: &str) {
         // without a click.) Toggling the stored value keeps the two in step,
         // because the menu is built from this same state at startup.
         "pref-autostart" => crate::features::autostart::toggle(app),
+        #[cfg(target_os = "macos")]
+        "test-banner" => crate::features::notifications::test_banner(app),
         "check-updates" => crate::features::updates::check_now(app),
 
         "pref-check-updates" => {

@@ -438,6 +438,14 @@
     [data-gchat-following-send] {
       overflow-anchor: none !important;
       scroll-behavior: auto !important;
+      scroll-snap-type: y mandatory !important;
+    }
+    [data-gchat-following-send]::after {
+      content: '';
+      display: block;
+      flex: none;
+      block-size: 1px;
+      scroll-snap-align: end;
     }
     [data-gchat-conversation-pane] [contenteditable="true"][role="textbox"] {
       background: transparent !important;
@@ -598,6 +606,11 @@
       display:inline-flex; align-items:center; gap:7px; min-height:28px;
       border:0; border-radius:6px; background:transparent; color:inherit;
     }
+    [data-gchat-meet-status] {
+      position:fixed; z-index:2147483647; inset-inline-end:16px; inset-block-end:16px;
+      padding:10px 14px; border-radius:8px; color:CanvasText; background:Canvas;
+      border:1px solid GrayText;
+    }
     [data-gchat-meet] { order: 2; border-block-start:1px solid var(--gchat-divider); padding:4px 8px 8px; }
     [data-gchat-sidebar] [data-gchat-meeting-source] { display:none !important; }
     [data-gchat-meet] summary { padding:7px 4px; cursor:pointer; font-weight:600; }
@@ -697,7 +710,7 @@
     [data-gchat-appearance] > footer { padding:9px 13px; border-top:1px solid color-mix(in srgb,currentColor 15%,transparent); }
     [data-gchat-appearance] > footer button:first-child { margin-inline-end:auto; }
     [data-gchat-appearance] > footer button:last-child { background:var(--rail-accent,AccentColor); color:var(--rail-bg,Canvas); }
-    [data-gchat-settings-pane] label {
+    [data-gchat-settings-pane] label:not([hidden]) {
       display:flex; justify-content:space-between; align-items:center; gap:6px;
       padding:10px 0; border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent);
     }
@@ -1720,18 +1733,23 @@
     const pane = [...conversationPanes].reverse().find((element) => element.contains(editor)) ||
       editor.closest('[role="main"], main');
     if (!pane) return null;
-    const editorTop = editor.getBoundingClientRect().top;
-    function scrollParent(origin) {
+    const editorBounds = editor.getBoundingClientRect();
+    const editorTop = editorBounds.top;
+    const editorCenter = editorBounds.left + editorBounds.width / 2;
+    function scrollParent(origin, allowUnfilled = false) {
       for (let node = origin; node && pane.contains(node); node = node.parentElement) {
         const bounds = node.getBoundingClientRect();
-        if (bounds.height < 80 || bounds.top >= editorTop - 48 || node.scrollHeight <= node.clientHeight) continue;
+        if (bounds.height < 80 || bounds.top >= editorTop - 48 ||
+            editorCenter < bounds.left || editorCenter > bounds.right ||
+            (!allowUnfilled && node.scrollHeight <= node.clientHeight)) continue;
         const css = getComputedStyle(node);
         if (/^(auto|scroll|overlay)$/.test(css.overflowY)) return node;
       }
       return null;
     }
 
-    const knownTimeline = scrollParent(pane.querySelector?.('.Bl2pUd'));
+    const knownTimeline = [...pane.querySelectorAll('.Bl2pUd')]
+      .map((node) => scrollParent(node, true)).find((node) => node && !node.contains(editor));
     if (knownTimeline && !knownTimeline.contains(editor)) return knownTimeline;
 
     // Use the rendered outgoing message when available, since a side thread
@@ -1799,7 +1817,12 @@
     function selectTimeline(next) {
       scroller?.removeAttribute('data-gchat-following-send');
       scroller = next;
-      scroller?.setAttribute('data-gchat-following-send', '');
+      if (keepAtEnd) pinTimeline();
+    }
+    function pinTimeline() {
+      if (scroller && getComputedStyle(scroller).flexDirection !== 'column-reverse') {
+        scroller.setAttribute('data-gchat-following-send', '');
+      }
     }
     function finish() { pending.abort(); }
     signal.addEventListener('abort', () => {
@@ -1816,6 +1839,7 @@
     window.addEventListener('pointerdown', stopForManualScroll, { capture:true, passive:true, signal });
     selectTimeline(conversationTimeline(editor));
     keepAtEnd = Boolean(scroller && Math.abs(scroller.scrollTop - timelineEnd()) <= 3);
+    if (keepAtEnd) pinTimeline();
     window.addEventListener('scroll', (input) => {
       if (!keepAtEnd || input.target !== scroller || !scroller.isConnected) return;
       const end = timelineEnd();
@@ -2099,6 +2123,97 @@
         meetField.append(document.createTextNode('Open Google Meet links in'), meetDestination);
         const meetNote = document.createElement('p');
         meetNote.textContent = 'On macOS, the installed Google Meet app can open links. The default browser is used if the app is unavailable.';
+        const tonePresets = [
+          ['messenger', 'Classic Messenger'],
+          ['tone-2', 'Tone 2'],
+          ['tone-3', 'Tone 3'],
+          ['gentle-chime', 'Gentle Chime'],
+          ['studio-tone-1', 'Studio Tone 1'],
+          ['studio-tone-2', 'Studio Tone 2']
+        ];
+        const toneSelect = document.createElement('select');
+        const toneField = document.createElement('label');
+        toneField.hidden = true;
+        toneField.append(document.createTextNode('Tone presets'), toneSelect);
+        toneSelect.addEventListener('change', () => changeTone(toneSelect.value));
+        function showToneSelection(result) {
+          const preset = tonePresets[result - 10];
+          toneSelect.value = preset?.[0] || '';
+          toneStatus.textContent = preset?.[1] ||
+            (result === 0 ? 'System alert sound' : 'Custom alert sound');
+        }
+        async function loadTonePresets() {
+          const available = await invoke('notification_settings', { action: 'presets' });
+          if (!available) return;
+          const empty = document.createElement('option');
+          empty.value = '';
+          empty.textContent = 'Select a preset';
+          empty.disabled = true;
+          toneSelect.append(empty);
+          for (const [index, [value, label]] of tonePresets.entries()) {
+            if (!(available & (1 << index))) continue;
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = label;
+            toneSelect.append(option);
+          }
+          toneField.hidden = false;
+        }
+        const toneStatus = document.createElement('p');
+        toneStatus.setAttribute('role', 'status');
+        const notificationPermission = document.createElement('p');
+        const toneControls = [
+          ['Choose tone…', 'choose'],
+          ['Preview tone', 'preview'],
+          ['Use system sound', 'reset']
+        ].map(([label, action]) => sidebarButton(label, () => changeTone(action)));
+        const testNotification = sidebarButton('Send test notification', () => {
+          invoke('test_notification').catch(() => {
+            toneStatus.textContent = 'Could not send the test notification.';
+          });
+          window.setTimeout(refreshNotificationPermission, 1000);
+        });
+        async function changeTone(action) {
+          toneSelect.disabled = true;
+          toneControls.forEach((button) => { button.disabled = true; });
+          try {
+            const result = await invoke('notification_settings', { action });
+            if (result >= 0) {
+              showToneSelection(result);
+            } else {
+              const selected = await invoke('notification_settings', { action: 'tone' });
+              showToneSelection(selected);
+              toneStatus.textContent = {
+                '-3': 'Could not reset the tone.',
+                '-2': action === 'choose' ? 'Choose a mono or stereo WAV or AIFF file under 30 seconds.' :
+                  'This tone could not be loaded.',
+                '-1': 'Finish choosing a tone first.'
+              }[result] || 'Tone unavailable.';
+            }
+          } catch {
+            toneStatus.textContent = 'Could not access notification tones.';
+          } finally {
+            toneSelect.disabled = false;
+            toneControls.forEach((button) => { button.disabled = false; });
+          }
+        }
+        async function refreshNotificationPermission() {
+          try {
+            const status = await invoke('notification_settings', { action: 'permission' });
+            notificationPermission.textContent = {
+              1: 'Notifications are off. Enable them for Swag GChat Client in System Settings → Notifications.',
+              2: 'Notification banners are off in macOS System Settings.',
+              6: 'Send a test to allow notifications in macOS.',
+              7: 'Notification sounds are off in macOS System Settings.'
+            }[status] || '';
+          } catch {
+            notificationPermission.textContent = '';
+          }
+        }
+        if (onMac) {
+          loadTonePresets().catch(ignore).then(() => changeTone('tone'));
+          refreshNotificationPermission();
+        }
         const width = document.createElement('input');
         width.type = 'range';
         width.min = SIDEBAR_MIN_WIDTH;
@@ -2126,6 +2241,7 @@
           ['Appearance', 'appearance', [swatches, preview, advanced]],
           ['Home', 'home', [catsField, catsSource, restoreCats]],
           ['Links', 'links', [meetField, meetNote]],
+          ...(onMac ? [['Notifications', 'bell', [toneField, toneStatus, ...toneControls, testNotification, notificationPermission]]] : []),
           ['Sidebar', 'sidebar', [compactLabel, widthField]]
         ]) {
           const pane = document.createElement('section');
@@ -2413,6 +2529,7 @@
     play: 'm8 5 11 7-11 7z',
     close: 'm6 6 12 12M18 6 6 18',
     home: 'm3 11 9-7 9 7M5 10v10h14V10m-9 10v-6h4v6',
+    bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0',
     links: 'M10 13a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2m2 6a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2',
     read: 'm2 12 4 4 9-9m-4 9 2 2 9-9',
     account: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8v-2a7 5 0 0 1 14 0v2'
@@ -3457,9 +3574,37 @@
       location.href = target.href;
       return;
     }
+    // Google sometimes wraps the clicked meeting URL in its /url redirect.
+    if (target.origin === 'https://www.google.com' && target.pathname === '/url') {
+      try {
+        const redirected = new URL(target.searchParams.get('q') || target.searchParams.get('url'));
+        if (redirected.origin === 'https://meet.google.com' && !redirected.username && !redirected.password) {
+          target = redirected;
+        }
+      } catch {}
+    }
+    const meet = target.origin === 'https://meet.google.com';
     const args = { url: target.href };
-    if (target.origin === 'https://meet.google.com' && preferMeetApp) args.preferMeetApp = true;
-    invoke('open_external_url', args).catch(ignore);
+    if (meet && preferMeetApp) args.preferMeetApp = true;
+    invoke('open_external_url', args).then((fellBack) => {
+      if (meet && fellBack) reportMeetStatus('Google Meet opened in the default browser.');
+    }).catch(() => {
+      if (meet) reportMeetStatus('Could not open this Google Meet link.');
+    });
+  }
+
+  let meetStatusTimer;
+  function reportMeetStatus(message) {
+    let status = document.querySelector('[data-gchat-meet-status]');
+    if (!status) {
+      status = document.createElement('div');
+      status.setAttribute('data-gchat-meet-status', '');
+      status.setAttribute('role', 'status');
+      (document.body || document.documentElement).append(status);
+    }
+    status.textContent = message;
+    if (meetStatusTimer) window.clearTimeout(meetStatusTimer);
+    meetStatusTimer = window.setTimeout(() => status.remove(), 5000);
   }
 
   function isCrossOrigin(href) {
@@ -3497,15 +3642,31 @@
     const nativeOpen = window.open;
     window.open = function (url) {
       handOff(url);
-      // Returning null makes some Google flows throw; hand back an inert stub.
+      // Some buttons create a blank popup first and then assign its URL.
+      // Keep that two-step handoff working without creating a real webview.
+      let href = url ? String(url) : '';
+      let closed = false;
+      const navigate = (next) => {
+        if (closed) return;
+        href = String(next);
+        handOff(href);
+      };
       return {
-        closed: false,
-        close: ignore,
+        get closed() { return closed; },
+        close() { closed = true; },
         focus: ignore,
         blur: ignore,
         postMessage: ignore,
         document: null,
-        location: { href: url || '' }
+        get location() {
+          return {
+            get href() { return href; },
+            set href(next) { navigate(next); },
+            assign: navigate,
+            replace: navigate
+          };
+        },
+        set location(next) { navigate(next); }
       };
     };
     window.open.__gchat_native = nativeOpen;
@@ -3786,8 +3947,36 @@
    *
    * Reporting "granted" is what makes it work: Chat only ever asks the shim. */
 
-  let notifySeq = 0;
+  let notifySeq = window.crypto?.getRandomValues(new Uint32Array(1))[0] % 0x7fff0000 || 0;
   const liveNotifications = new Map();
+  const recentMessageTags = new Set();
+
+  // Chat may play its notification asset before or after creating a desktop
+  // alert. Pair those two signals, substituting a generic alert when only the
+  // audio signal reaches this WebView (including Google's notification test).
+  const ALERT_PAIR_WINDOW_MS = 850;
+  const unpairedSounds = [];
+  const unpairedAlerts = [];
+  function pairChatAlert(isSound) {
+    const own = isSound ? unpairedSounds : unpairedAlerts;
+    const other = isSound ? unpairedAlerts : unpairedSounds;
+    const now = Date.now();
+    while (other[0] && now - other[0].at >= ALERT_PAIR_WINDOW_MS) other.shift();
+    const pair = other.shift();
+    if (pair) {
+      pair.matched = true;
+      return;
+    }
+    const entry = { at: now, matched: false };
+    own.push(entry);
+    window.setTimeout(() => {
+      const index = own.indexOf(entry);
+      if (index >= 0) own.splice(index, 1);
+      if (isSound && !entry.matched) {
+        invoke('show_notification', { id: ++notifySeq, title: 'Google Chat', body: 'Chat notification' }).catch(ignore);
+      }
+    }, ALERT_PAIR_WINDOW_MS);
+  }
 
   // Notification objects are kept so a click can be dispatched back onto the
   // one Chat created. Chat does not reliably call close(), and this app runs
@@ -3826,6 +4015,18 @@
       this.onshow = null;
       this.onerror = null;
 
+      if (onMac) {
+        // Chat uses a message id/sender id tag for incoming-message alerts.
+        // Match that format only. A plain tag can represent an entire thread.
+        if (typeof this.tag === 'string' && /^[\w=-]{8,}\/[\w=-]{8,}$/.test(this.tag)) {
+          if (recentMessageTags.has(this.tag)) return;
+          recentMessageTags.add(this.tag);
+          if (recentMessageTags.size > MAX_LIVE_NOTIFICATIONS) {
+            recentMessageTags.delete(recentMessageTags.values().next().value);
+          }
+        }
+        pairChatAlert(false);
+      }
       rememberNotification(this);
 
       invoke('show_notification', {
@@ -3889,8 +4090,48 @@
   GChatNotification.permission = 'granted';
   GChatNotification.maxActions = 0;
 
+  function useMacNotificationAudio() {
+    const AudioElement = window.HTMLAudioElement;
+    if (!onMac || !AudioElement) return;
+
+    function isChatTone(audio) {
+      if (!(audio instanceof AudioElement) || audio.controls || audio.srcObject) return false;
+      const source = audio.currentSrc || audio.getAttribute('src') ||
+        audio.querySelector?.('source[src]')?.getAttribute('src');
+      if (!source) return false;
+      try {
+        const url = new URL(source, location.href);
+        return (url.origin === 'https://ssl.gstatic.com' || url.origin === 'https://www.gstatic.com') &&
+          /^\/chat\/sounds\/(?:hub_)?chat_notification_[^/]+\.(?:mp3|ogg|wav)$/i.test(url.pathname);
+      } catch {
+        return false;
+      }
+    }
+
+    function handleTone(audio) {
+      if (!audio.muted && audio.volume !== 0) pairChatAlert(true);
+    }
+
+    // Hook the owner of play so a call through the media prototype cannot
+    // bypass the filter. WebKit never starts a notification sound.
+    const prototype = (window.HTMLMediaElement || AudioElement).prototype;
+    const play = prototype.play;
+    prototype.play = function (...args) {
+      if (!isChatTone(this)) return play.apply(this, args);
+      handleTone(this);
+      return Promise.resolve();
+    };
+    document.addEventListener('play', (event) => {
+      const audio = event.target;
+      if (!isChatTone(audio)) return;
+      audio.pause();
+      handleTone(audio);
+    }, true);
+  }
+
   function installNotifications() {
     window.Notification = GChatNotification;
+    useMacNotificationAudio();
 
     // Chat may deliver notifications through a service worker rather than
     // constructing them directly; route those to the same place.
@@ -3931,7 +4172,25 @@
     return null;
   }
 
-  // Rust reports a click here (Linux only -- macOS/Windows have no such hook).
+  function openNotificationPreview(notification) {
+    const normalize = (text) => String(text).replace(/\s+/g, ' ').trim();
+    const title = normalize(notification.title);
+    const body = normalize(notification.body);
+    if (!title || !body) return;
+    const matches = new Map();
+    for (const row of document.querySelectorAll(SNIPPET_ROW)) {
+      const snippet = row.querySelector(SNIPPET);
+      const link = row.querySelector('[role="link"], a[href]');
+      if (!snippet || !link || normalize(snippet.textContent) !== body) continue;
+      const titleMatches = [...link.querySelectorAll('span, div')].some((node) =>
+        !node.children.length && !snippet.contains(node) && normalize(node.textContent) === title
+      );
+      if (titleMatches) matches.set(row.getAttribute('data-group-id'), link);
+    }
+    if (matches.size === 1) matches.values().next().value.click();
+  }
+
+  // Rust reports a click here on macOS and Linux.
   // Dispatching on the original object runs Google's own handler, if it has
   // one. Rust raises the window before sending this, because Chat's router does
   // nothing while the page is hidden.
@@ -3946,6 +4205,7 @@
 
         const link = findChatLink(notification.data, 0) || findChatLink(notification.tag, 0);
         if (link) location.assign(link);
+        else if (onMac) openNotificationPreview(notification);
       })
       .catch(ignore);
   }

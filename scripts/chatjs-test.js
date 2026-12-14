@@ -184,6 +184,7 @@ function load({
   context.atob = atob;
   context.Blob = Blob;
   context.createImageBitmap = dom.createImageBitmap;
+  context.HTMLAudioElement = dom.HTMLAudioElement;
   context.history = {
     state: {},
     pushState(_state, _title, path) { window.location.href = new URL(path, window.location.href).href; }
@@ -893,6 +894,56 @@ console.log('[3/9] notifications');
     calls.slice(firstNotificationCall).every((c) => c.command !== 'page_log'));
 }
 
+{
+  class Audio {
+    constructor(src, { controls = false, duration = 1, connected = false } = {}) {
+      Object.assign(this, { src, controls, duration, isConnected: connected });
+    }
+    getAttribute() { return this.src ?? null; }
+    hasAttribute() { return this.src !== undefined; }
+    setAttribute(_name, value) { this.src = value; }
+    removeAttribute() { delete this.src; }
+    addEventListener(_type, listener) { this.onEnded = listener; }
+    play() { this.ended = false; this.played = this.src; }
+    finish() { this.ended = true; this.onEnded?.(); }
+    load() { this.loads = (this.loads || 0) + 1; }
+  }
+
+  const { calls, runTimeouts, window } = load({
+    navigator: { platform: 'MacIntel' },
+    dom: { HTMLAudioElement: Audio }
+  });
+  const alerts = () => calls.filter(({ command }) => command === 'show_notification');
+  const tone = 'https://ssl.gstatic.com/chat/sounds/hub_chat_notification_welcome-test.mp3';
+  const chatTone = new Audio(tone, { connected: true });
+  chatTone.play();
+  runTimeouts();
+  check('turns an audio-only Google alert into a native notification without WebKit playback',
+    !chatTone.played && alerts().length === 1 && alerts()[0].args.title === 'Google Chat');
+  chatTone.muted = true;
+  chatTone.play();
+  runTimeouts();
+  check('keeps muted alert previews silent', !chatTone.played && alerts().length === 1);
+
+  chatTone.muted = false;
+  const first = { tag: 'message_id_one/sender_id_one', body: 'Same text' };
+  const second = { tag: 'message_id_two/sender_id_one', body: 'Same text' };
+  chatTone.play();
+  new window.Notification('First', first);
+  new window.Notification('First', first);
+  new window.Notification('First', second);
+  chatTone.play();
+  runTimeouts();
+  check('pairs audio on either side of the matching desktop notification',
+    alerts().length === 3 && alerts().slice(1).every(({ args }) => args.title === 'First'));
+  check('deduplicates message tags while keeping distinct messages with identical text',
+    alerts()[1].args.id !== alerts()[2].args.id);
+  const voice = new Audio('blob:https://chat.google.com/voice', { controls: true });
+  const callTone = new Audio('https://ssl.gstatic.com/chat/sounds/incoming_call.mp3');
+  for (const clip of [voice, callTone]) clip.play();
+  check('keeps other in-page audio on WebKit', voice.played === voice.src && callTone.played === callTone.src);
+}
+
 console.log('[4/9] links');
 {
   const { window, calls } = load();
@@ -900,6 +951,13 @@ console.log('[4/9] links');
   const opened = calls.find((c) => c.command === 'open_external_url');
   check('hands window.open to Rust', !!opened && opened.args.url === 'https://example.test/page');
 
+  window.open('https://www.google.com/url?q=https%3A%2F%2Fmeet.google.com%2Fabc-defg-hij');
+  check('unwraps a Google redirect to the original Meet URL', calls.some(({ command, args }) =>
+    command === 'open_external_url' && args.url === 'https://meet.google.com/abc-defg-hij'));
+  const popup = window.open();
+  popup.location.replace('https://meet.google.com/abc-defg-hij');
+  check('hands off a Meet URL assigned after a blank popup opens',
+    calls.at(-1)?.args?.url === 'https://meet.google.com/abc-defg-hij');
   const stub = window.open('https://example.test/other');
   check('returns something usable to Google', !!stub && typeof stub.close === 'function' && stub.closed === false);
 }

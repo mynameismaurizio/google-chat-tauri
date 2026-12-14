@@ -17,6 +17,8 @@ commands.allow = [
   "set_first_name",
   "open_external_url",
   "show_notification",
+  "notification_settings",
+  "test_notification",
   "menu_action",
   "daily_cat_photo",
 ]

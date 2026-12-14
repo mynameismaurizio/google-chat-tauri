@@ -339,48 +339,98 @@ fn actions_enabled() -> bool {
 
 #[cfg(target_os = "macos")]
 fn show_macos(app: &AppHandle, id: u32, title: &str, body: Option<&str>) {
-    use mac_notification_sys::{
-        Notification, NotificationResponse, send_notification, set_application,
-    };
-    use std::sync::Once;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    macos::show(app, id, title, body);
+}
 
-    static APPLICATION: Once = Once::new();
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+    use std::ffi::{CString, c_char};
+    use std::sync::OnceLock;
 
-    static WAITERS: AtomicUsize = AtomicUsize::new(0);
-    let watch = id != 0
-        && WAITERS
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < 32).then_some(count + 1)
-            })
-            .is_ok();
-    let app = app.clone();
-    let title = title.to_owned();
-    let body = body.unwrap_or_default().to_owned();
-    let result = std::thread::Builder::new()
-        .name("macos-chat-notification".into())
-        .spawn(move || {
-            APPLICATION.call_once(|| {
-                // The notification plugin may already have set this same bundle.
-                let _ = set_application(&app.config().identifier);
-            });
-            let mut options = Notification::new();
-            if watch {
-                options.wait_for_click(true);
-            }
-            let response = send_notification(&title, None, &body, Some(&options));
-            if watch {
-                WAITERS.fetch_sub(1, Ordering::AcqRel);
-            }
-            match response {
-                Ok(NotificationResponse::Click) if watch => activated(&app, id),
-                Err(_) => log::error!("notification: failed to show macOS notification"),
-                _ => {}
-            }
-        });
-    if result.is_err() && watch {
-        WAITERS.fetch_sub(1, Ordering::AcqRel);
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+
+    unsafe extern "C" {
+        fn gchat_configure_notifications(clicked: extern "C" fn(u32));
+        fn gchat_notification_settings(
+            action: i32,
+            context: usize,
+            reply: extern "C" fn(usize, i32),
+        );
+        fn gchat_post_notification(
+            id: u32,
+            title: *const c_char,
+            body: *const c_char,
+            finished: extern "C" fn(i32),
+        );
     }
+
+    pub fn configure(app: &AppHandle) {
+        APP.get_or_init(|| app.clone());
+        unsafe { gchat_configure_notifications(clicked) };
+    }
+
+    pub fn show(_app: &AppHandle, id: u32, title: &str, body: Option<&str>) {
+        let title = CString::new(title.replace('\0', " ")).expect("embedded NULs were removed");
+        let body = CString::new(body.unwrap_or_default().replace('\0', " "))
+            .expect("embedded NULs were removed");
+        // The native entry point copies both strings before it returns.
+        unsafe { gchat_post_notification(id, title.as_ptr(), body.as_ptr(), finished) };
+    }
+
+    extern "C" fn clicked(id: u32) {
+        if let Some(app) = APP.get() {
+            if id == 0 {
+                crate::features::window::show_and_focus(app);
+                return;
+            }
+            tauri::async_runtime::spawn_blocking(move || activated(app, id));
+        }
+    }
+
+    extern "C" fn finished(status: i32) {
+        match status {
+            0 => log::info!("notification: submitted to macOS"),
+            1 => log::warn!("notification: macOS authorization denied"),
+            2 => log::warn!("notification: macOS banner alerts disabled"),
+            3 => log::error!("notification: macOS rejected the request"),
+            4 => log::info!("notification: test is present in Notification Center"),
+            5 => log::warn!("notification: test is absent from Notification Center"),
+            7 => log::warn!("notification: macOS notification sound disabled"),
+            _ => {}
+        }
+    }
+
+    pub async fn settings(action: i32) -> Result<i32, &'static str> {
+        use tauri::async_runtime::{Sender, channel};
+
+        extern "C" fn reply(context: usize, status: i32) {
+            // Each native request owns one reply and invokes it exactly once.
+            let sender = unsafe { Box::from_raw(context as *mut Sender<i32>) };
+            let _ = sender.try_send(status);
+        }
+
+        let (sender, mut receiver) = channel::<i32>(1);
+        let context = Box::into_raw(Box::new(sender)) as usize;
+        unsafe { gchat_notification_settings(action, context, reply) };
+        receiver
+            .recv()
+            .await
+            .ok_or("Notification settings unavailable")
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub use macos::{configure, settings};
+
+#[cfg(target_os = "macos")]
+pub fn test_banner(app: &AppHandle) {
+    show(
+        app,
+        0,
+        "Swag GChat Client",
+        Some("Desktop notification test"),
+    );
 }
 
 #[cfg(target_os = "windows")]

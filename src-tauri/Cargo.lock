@@ -3845,10 +3845,10 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 name = "swag-gchat-client"
 version = "1.7.0"
 dependencies = [
+ "cc",
  "dirs 7.0.0",
  "libloading",
  "log",
- "mac-notification-sys",
  "notify-rust",
  "percent-encoding",
  "semver",

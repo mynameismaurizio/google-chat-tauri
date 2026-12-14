@@ -197,6 +197,33 @@ Linux gives a new thread the creating thread's name, so the waiter spawned from 
 `notifications` and the process would show two threads by that name — only one of them the worker. That is confusing at
 exactly the moment you are reading a thread list to explain a freeze.
 
+### macOS notification banners use UserNotifications
+
+The native request carries both the banner and its sound so macOS can apply
+notification and Focus settings to both. The page intercepts only Google's
+built-in Chat alert audio. It pairs the tone with the corresponding Web
+Notification, or sends a generic alert when Google only plays that tone.
+Ordinary media still plays in WebKit. Custom tones are chosen in the native
+picker, converted to a short CAF in the user's Library/Sounds directory, and
+referenced by name. Neither file paths nor notification payloads are logged.
+**Help → Send Test Notification** exercises the native delivery path.
+
+### Google Meet app links use Chrome's installed shim
+
+Pass the exact URL to the installed app using the macOS URL-open event.
+The shim forwards it to its associated Chrome profile and Chrome applies
+the PWA's window policy. A process launch alone does not establish that the
+meeting URL was opened. Fall back to the default browser on a native
+dispatch error or when the shim is unavailable.
+
+### A sent message can restore the timeline to its previous position
+
+The optimistic message appears at the bottom, but a later update can restore
+the scroll position from before the send. During that update, the stylesheet
+adds a snap point at the bottom of a timeline the user was already following.
+The anchor is removed after the send settles or when the user scrolls. A send
+from older messages still follows the newly sent message.
+
 ### `notifications::activated` raises the window, pauses, then tells the page
 
 A hidden window is inert, not merely invisible: Chat's router does nothing until the page has painted. The ordering and

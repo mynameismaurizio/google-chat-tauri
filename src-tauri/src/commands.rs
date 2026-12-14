@@ -1,9 +1,9 @@
 //! Every command reachable from the embedded Google Chat page.
 //!
 //! This is attack surface: the page is remote and we do not control it. Keep
-//! the list small, validate inputs here, and never expose anything that
-//! navigates, quits, reads files or touches preferences. Menu-driven actions
-//! stay entirely in Rust.
+//! the list small and validate inputs here. The native notification picker
+//! receives no path from the page and returns only a status. Menu-driven
+//! actions stay entirely in Rust.
 //!
 //! Each command must also be listed in `permissions/chat-ipc.toml`, or the ACL
 //! rejects it when it arrives from a remote origin.
@@ -31,6 +31,8 @@ pub fn handle(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
         set_first_name,
         open_external_url,
         show_notification,
+        notification_settings,
+        test_notification,
         menu_action,
         daily_cat_photo,
     ];
@@ -93,11 +95,11 @@ pub fn set_unread_count(app: AppHandle, count: i64, has_unread: bool) {
 }
 
 #[tauri::command]
-pub fn open_external_url(
+pub async fn open_external_url(
     app: AppHandle,
     url: String,
     prefer_meet_app: Option<bool>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let parsed = url::Url::parse(&url).map_err(|e| e.to_string())?;
 
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -105,8 +107,12 @@ pub fn open_external_url(
     }
 
     if crate::features::external_links::is_google_meet(&parsed) {
-        crate::features::external_links::open_meet(app, parsed, prefer_meet_app.unwrap_or(false));
-        return Ok(());
+        return crate::features::external_links::open_meet(
+            &app,
+            &parsed,
+            prefer_meet_app.unwrap_or(false),
+        )
+        .await;
     }
 
     let Some(window) = app.get_webview_window(MAIN) else {
@@ -130,7 +136,7 @@ pub fn open_external_url(
         let _ = window.navigate(parsed);
     }
 
-    Ok(())
+    Ok(false)
 }
 
 /// Backs the `window.Notification` shim in `chat.js`; see `features::notifications`.
@@ -142,6 +148,48 @@ pub fn show_notification(app: AppHandle, id: u32, title: String, body: Option<St
 
     log::info!("message notification received");
     crate::features::notifications::show(&app, id, &title, body.as_deref());
+}
+
+/// Native tone picker and settings. The page never supplies or reads a file path.
+#[tauri::command]
+pub async fn notification_settings(action: String) -> Result<i32, &'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        let action = match action.as_str() {
+            "tone" => 0,
+            "choose" => 1,
+            "preview" => 2,
+            "reset" => 3,
+            "permission" => 4,
+            "presets" => 5,
+            "messenger" => 10,
+            "tone-2" => 11,
+            "tone-3" => 12,
+            "gentle-chime" => 13,
+            "studio-tone-1" => 14,
+            "studio-tone-2" => 15,
+            _ => return Err("Unknown notification setting"),
+        };
+        crate::features::notifications::settings(action).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = action;
+        Err("Notification settings are only available on macOS")
+    }
+}
+
+#[tauri::command]
+pub fn test_notification(app: AppHandle) {
+    #[cfg(target_os = "macos")]
+    crate::features::notifications::test_banner(&app);
+    #[cfg(not(target_os = "macos"))]
+    crate::features::notifications::show(
+        &app,
+        0,
+        "Swag GChat Client",
+        Some("Desktop notification test"),
+    );
 }
 
 /// Keyboard shortcuts, forwarded from `chat.js`.

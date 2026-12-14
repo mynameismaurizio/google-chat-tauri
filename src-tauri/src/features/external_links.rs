@@ -227,30 +227,48 @@ pub fn is_google_meet(url: &url::Url) -> bool {
         && url.password().is_none()
 }
 
-pub fn open_meet(app: AppHandle, url: url::Url, prefer_app: bool) {
+/// The return value tells the page whether it should announce a PWA fallback.
+pub async fn open_meet(app: &AppHandle, url: &url::Url, prefer_app: bool) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
-    if prefer_app {
-        // Use the registered Google Meet Chrome shim. Launch Services reports
-        // a failure if it is missing, so the same link still reaches a browser.
-        tauri::async_runtime::spawn_blocking(move || {
-            const MEET_APP_ID: &str = "com.google.Chrome.app.kjgfgldnnfoeklkmfkjfagphfepbbdan";
-            let opened = std::process::Command::new("/usr/bin/open")
-                .args(["-b", MEET_APP_ID, url.as_str()])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success());
-            if opened {
-                log::info!("link handed off to Google Meet");
-            } else {
-                open_in_browser(&app, url.as_str());
-            }
-        });
-        return;
+    if prefer_app && launch_meet_app(app, url).await {
+        log::info!("Meet link handed to installed app");
+        return Ok(false);
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = prefer_app;
-    open_in_browser(&app, url.as_str());
+    app.opener()
+        .open_url(url.as_str(), None::<&str>)
+        .map_err(|_| "Could not open the Google Meet link".to_owned())?;
+    Ok(prefer_app)
+}
+
+#[cfg(target_os = "macos")]
+async fn launch_meet_app(app: &AppHandle, url: &url::Url) -> bool {
+    use tauri::async_runtime::{Sender, channel};
+
+    unsafe extern "C" {
+        fn gchat_launch_meet(
+            url: *const std::ffi::c_char,
+            context: usize,
+            done: extern "C" fn(usize, bool),
+        );
+    }
+
+    extern "C" fn done(context: usize, opened: bool) {
+        let sender = unsafe { Box::from_raw(context as *mut Sender<bool>) };
+        let _ = sender.try_send(opened);
+    }
+
+    let target = std::ffi::CString::new(url.as_str()).expect("serialized URLs have no NUL");
+    let (sender, mut receiver) = channel::<bool>(1);
+    if app
+        .run_on_main_thread(move || {
+            let context = Box::into_raw(Box::new(sender)) as usize;
+            unsafe { gchat_launch_meet(target.as_ptr(), context, done) };
+        })
+        .is_err()
+    {
+        return false;
+    }
+    receiver.recv().await.unwrap_or(false)
 }
 
 #[cfg(test)]
